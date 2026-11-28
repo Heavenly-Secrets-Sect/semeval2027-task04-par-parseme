@@ -1,0 +1,98 @@
+"""python -m parpar {validate,eval,run}"""
+import argparse
+import csv
+import datetime
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+
+from . import data
+from .data import REPO
+
+
+def _git_sha():
+    try:
+        return subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"], text=True).strip()
+    except Exception:
+        return "unknown"
+
+
+def cmd_validate(a):
+    blind = data.read_json(a.blind) if a.blind else None
+    errors = data.validate_predictions(data.read_json(a.pred), blind)
+    print("\n".join(errors) if errors else "OK")
+    return 1 if errors else 0
+
+
+def cmd_eval(a):
+    from . import metrics
+    print(json.dumps(metrics.evaluate(a.gold, a.pred, a.lang == "JA"), indent=2))
+    return 0
+
+
+def _usable(gold):
+    """Drop gold items with both references blank (official evaluate.py raises on them)."""
+    ok = lambda g: any(l.split(":", 1)[1].strip() for l in g["label"])
+    return [g for g in gold if ok(g)]
+
+
+def cmd_run(a):
+    from . import generate, metrics
+    system = generate.copy_baseline if a.system == "copy" else generate.LLM(a.model)
+    out_root, results = Path(a.out), {}
+    for lang in a.langs:
+        gold_path, _ = data.split_paths(lang, a.split)
+        gold = data.sample(_usable(data.read_json(gold_path)), a.n, a.seed)
+        blind = data.to_blind(gold)
+        pred_path = out_root / lang / "test.system.json"
+        if not (a.resume and pred_path.exists()):  # resume-safe: reuse finished languages
+            data.write_predictions(pred_path, blind, system(blind, lang))
+        errors = data.validate_predictions(data.read_json(pred_path), blind)
+        if errors:
+            raise SystemExit(f"{lang}: invalid output: {errors}")
+        gold_sub = out_root / lang / "gold_subset.json"  # evaluate.py needs gold aligned with the subset
+        data.write_json(gold_sub, gold)
+        results[lang] = metrics.evaluate(gold_sub, pred_path, lang == "JA")
+        results[lang]["gold_sha"] = hashlib.sha256(gold_sub.read_bytes()).hexdigest()[:10]
+        print(lang, results[lang], flush=True)
+    macro = sum(r["bertscore"] for r in results.values()) / len(results)
+    summary = {"system": a.system, "model": a.model if a.system == "llm" else None, "split": a.split,
+               "n_per_lang": a.n, "seed": a.seed, "sha": _git_sha(), "macro_bertscore": macro, "langs": results}
+    data.write_json(out_root / "scores.json", summary)
+    print(f"macro BERTScore over {len(results)} langs: {macro:.2f}")
+    if a.log_runs:
+        new = not Path(a.log_runs).exists()
+        with open(a.log_runs, "a", newline="") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow("run_id,date,commit,cycle,variant,seed,split,fold,metric,value,gpu_hours,notes,data_hash".split(","))
+            variant = a.system if a.system == "copy" else a.model.split("/")[-1]
+            for lang, r in results.items():
+                w.writerow([f"{a.cycle}-{variant}-{lang}-n{a.n}", datetime.date.today(), summary["sha"], a.cycle,
+                            variant, a.seed, f"{a.split}-sample", "", "gated_bertscore", f"{r['bertscore']:.2f}",
+                            0, f"n={r['n']} gate0={r['n_gate_zero']} entropy={r['entropy']:.3f} variety={r['variety']:.0f}",
+                            r["gold_sha"]])
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="parpar")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    v = sub.add_parser("validate"); v.add_argument("pred"); v.add_argument("--blind"); v.set_defaults(f=cmd_validate)
+    e = sub.add_parser("eval"); e.add_argument("gold"); e.add_argument("pred"); e.add_argument("--lang", default="")
+    e.set_defaults(f=cmd_eval)
+    r = sub.add_parser("run", help="generate + validate + score on a labelled split")
+    r.add_argument("--system", choices=["copy", "llm"], default="copy")
+    r.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
+    r.add_argument("--langs", nargs="+", default=["FR", "PL", "JA"])
+    r.add_argument("--split", choices=["train", "trial"], default="train")
+    r.add_argument("-n", type=int, default=10, help="sentences per language (0 = all)")
+    r.add_argument("--seed", type=int, default=42, help="seed of the sentence sample")
+    r.add_argument("--out", default="outputs/run")
+    r.add_argument("--resume", action="store_true")
+    r.add_argument("--log-runs", help="append one row per language to this runs.csv")
+    r.add_argument("--cycle", default="C0")
+    r.set_defaults(f=cmd_run)
+    a = p.parse_args(argv)
+    return a.f(a)
