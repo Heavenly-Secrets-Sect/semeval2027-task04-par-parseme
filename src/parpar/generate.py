@@ -36,8 +36,9 @@ class LLM:
         self.device = device or ("mps" if torch.backends.mps.is_available()
                                  else "cuda" if torch.cuda.is_available() else "cpu")
         self.tok = AutoTokenizer.from_pretrained(model)
-        self.model = AutoModelForCausalLM.from_pretrained(model, torch_dtype=torch.float16
-                                                          if self.device != "cpu" else torch.float32).to(self.device)
+        self.model = AutoModelForCausalLM.from_pretrained(model, dtype=torch.float16 if self.device == "cuda" else torch.float32,  # fp16 gives NaN ("!!!!") on MPS
+                                                          # sdpa crashes on MPS with grouped-query attention
+                                                          attn_implementation="eager").to(self.device)
         self.max_new_tokens = max_new_tokens
 
     def __call__(self, blind, lang):

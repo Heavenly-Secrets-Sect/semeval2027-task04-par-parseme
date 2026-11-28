@@ -1,1 +1,7 @@
 run_id,date,commit,cycle,variant,seed,split,fold,metric,value,gpu_hours,notes,data_hash
+C0-copy-FR-n10,2026-11-28,cfbb566,C0,copy,42,train-sample,,gated_bertscore,0.00,0,n=10 gate0=10 entropy=0.000 variety=0,4466423d72
+C0-copy-PL-n10,2026-11-28,cfbb566,C0,copy,42,train-sample,,gated_bertscore,0.00,0,n=10 gate0=10 entropy=0.000 variety=0,75ecaa14a5
+C0-copy-JA-n10,2026-11-28,cfbb566,C0,copy,42,train-sample,,gated_bertscore,0.00,0,n=10 gate0=10 entropy=0.000 variety=0,8d6cb6755d
+C0-Qwen2.5-1.5B-Instruct-FR-n10,2026-11-28,cfbb566,C0,Qwen2.5-1.5B-Instruct,42,train-sample,,gated_bertscore,71.89,0,n=10 gate0=2 entropy=3.835 variety=47,4466423d72
+C0-Qwen2.5-1.5B-Instruct-PL-n10,2026-11-28,cfbb566,C0,Qwen2.5-1.5B-Instruct,42,train-sample,,gated_bertscore,61.32,0,n=10 gate0=2 entropy=4.142 variety=67,75ecaa14a5
+C0-Qwen2.5-1.5B-Instruct-JA-n10,2026-11-28,cfbb566,C0,Qwen2.5-1.5B-Instruct,42,train-sample,,gated_bertscore,30.78,0,n=10 gate0=6 entropy=2.303 variety=10,8d6cb6755d
