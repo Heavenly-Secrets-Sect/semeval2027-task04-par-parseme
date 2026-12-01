@@ -1,5 +1,5 @@
 # STATUS: semeval2027-task04-par-parseme
-Last updated: 2026-12-02. Update this file at the end of every working session.
+Last updated: 2026-12-02. Update this file at the end of every working session. Research details: RESEARCH.md.
 
 ## Task
 - SemEval-2027 Task 4: Par-PARSEME: https://unidive.lisn.upsaclay.fr/doku.php?id=other-events:par-parseme
@@ -7,7 +7,7 @@ Last updated: 2026-12-02. Update this file at the end of every working session.
 - Data: GitLab parseme/sharedtask-data (par-parseme folder); local sparse copy in data/task-repo (gitignored). 13 training languages (FR, KA, EL, HE, JA, LV, FA, PL, PT-BR, RO, SL, SV, UK); EN and IT test only; ~100 blind test sentences per language
 - Metric: Main ranking: manual native-expert score. Automatic: MWE-gated BERTScore plus diversity (richness, evenness, entropy).
 - Rules: Commercial LLMs discouraged; prefer locally runnable open-weight models. Resources used for corpus annotation must not be reused in the system.
-- Dates: Blind test early Jan 2027; evaluation 10-31 Jan (may end 22 Jan for manual evaluation).
+- Dates: Blind test (test.blind.json) in the GitLab repo in early January 2027; evaluation 10-31 Jan (31 Jan primary, 22 Jan possible for manual evaluation); workshop 18-19 Aug 2027. Codabench link not yet published ("in a few weeks").
 
 ## Current state
 - Phase: Khởi động (C0 done)
