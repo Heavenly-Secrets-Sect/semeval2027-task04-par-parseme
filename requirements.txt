@@ -8,3 +8,6 @@ sudachidict_core
 jsonschema
 # ja_core_news_sm: python -m spacy download ja_core_news_sm
 # diversutils is NOT needed: src/parpar/metrics.py ships a pure-python stand-in.
+# C1 stage (installed by run_kaggle.sh on Kaggle): sentence-transformers accelerate bitsandbytes>=0.45 huggingface_hub fasttext-wheel transformers>=4.51
+sentence-transformers
+huggingface_hub

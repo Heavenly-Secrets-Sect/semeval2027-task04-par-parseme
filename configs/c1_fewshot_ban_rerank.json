@@ -1,0 +1,26 @@
+{
+  "id": "c1_fewshot_ban_rerank",
+  "cycle": "C1",
+  "seed": 42,
+  "n_per_lang": 50,
+  "n_shots": 5,
+  "n_candidates": 8,
+  "embedder": "sentence-transformers/LaBSE",
+  "lid": ["lid218", "glotlid"],
+  "idiom_source": "llm",
+  "steering": {"enabled": false, "alphas": [0.1, 0.25, 0.5, 1.0], "layer_frac": 0.5, "warn_alpha": 0.5},
+  "models": [
+    {"name": "qwen2.5-7b", "hf": "Qwen/Qwen2.5-7B-Instruct", "quant": "4bit",
+     "note": "ungated, apache-2.0 (checked 2026-12-02)"},
+    {"name": "gemma3-12b", "hf": "unsloth/gemma-3-12b-it-bnb-4bit", "quant": "4bit",
+     "note": "official google/gemma-3-12b-it is gated=manual; this unsloth mirror is ungated (Gemma terms still apply). fp16 overflow risk on T4: the probe skips the model if logits are not finite"},
+    {"name": "qwen3-8b", "hf": "Qwen/Qwen3-8B", "quant": "4bit", "chat_kwargs": {"enable_thinking": false},
+     "note": "ungated, apache-2.0. Aya-Expanse-8B (CohereLabs, gated=auto, cc-by-nc) is NOT used: needs an HF token"}
+  ],
+  "judges": [
+    {"name": "judge-gemma3-12b", "hf": "unsloth/gemma-3-12b-it-bnb-4bit", "quant": "4bit"},
+    {"name": "judge-mistral-7b", "hf": "mistralai/Mistral-7B-Instruct-v0.3", "quant": "4bit",
+     "note": "ungated apache-2.0; fallback judge when Gemma fails the fp16 probe; weaker on KA/HE/FA"},
+    {"name": "judge-qwen2.5-7b", "hf": "Qwen/Qwen2.5-7B-Instruct", "quant": "4bit"}
+  ]
+}

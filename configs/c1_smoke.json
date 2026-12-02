@@ -1,0 +1,18 @@
+{
+  "id": "c1_smoke",
+  "cycle": "C1-smoke",
+  "seed": 42,
+  "langs": ["FR", "PL"],
+  "n_per_lang": 4,
+  "n_shots": 2,
+  "n_candidates": 3,
+  "max_new_tokens": 48,
+  "gen_batch": 4,
+  "cand_batch": 2,
+  "embedder": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+  "lid": ["script"],
+  "calib": {"enabled": true, "n_per_lang": 3},
+  "steering": {"enabled": true, "alphas": [0.25], "pairs_per_lang": 2},
+  "models": [{"name": "qwen2.5-0.5b", "hf": "Qwen/Qwen2.5-0.5B-Instruct", "quant": "none"}],
+  "judges": [{"name": "judge-smollm2-360m", "hf": "HuggingFaceTB/SmolLM2-360M-Instruct", "quant": "none"}]
+}
