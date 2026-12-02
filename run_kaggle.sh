@@ -7,6 +7,9 @@ STAGE="${STAGE:-smoke}"
 OUT="${CI_OUTPUT_DIR:-/kaggle/working}"
 WORK="${CI_WORK_DIR:-/kaggle/temp/work}"
 mkdir -p "$OUT" "$WORK"
+# keep everything the session prints, and on ANY failure leave a zip with it (the first bake-off died with exit 4 and no artifact)
+exec > >(tee -a "$WORK/session.log") 2>&1
+trap 'rc=$?; if [ $rc -ne 0 ] && ! ls "$OUT"/*.zip >/dev/null 2>&1; then ( cd "$WORK" && zip -qr "$OUT/${STAGE}_s${SESSION}_FAILED.zip" . ) || true; fi' EXIT
 
 # c1_smoke may run without a GPU only when ALLOW_NO_GPU=1 (local check on a tiny model); everything else needs one.
 if ! nvidia-smi -L 2>/dev/null | grep -q GPU; then
