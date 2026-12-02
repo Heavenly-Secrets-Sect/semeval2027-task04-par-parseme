@@ -31,10 +31,7 @@ def cmd_eval(a):
     return 0
 
 
-def _usable(gold):
-    """Drop gold items with both references blank (official evaluate.py raises on them)."""
-    ok = lambda g: any(l.split(":", 1)[1].strip() for l in g["label"])
-    return [g for g in gold if ok(g)]
+_usable = data.usable
 
 
 def cmd_run(a):
@@ -76,6 +73,24 @@ def cmd_run(a):
     return 0
 
 
+def cmd_c1(a):
+    from .c1 import config, evalphase, gen
+    cfg = config.load(a.config, json.loads(a.set) if a.set else None)
+    shard = tuple(int(x) for x in a.shard.split("/"))
+    phases = ["generate", "score", "judge", "report"] if a.phase == "all" else [a.phase]
+    for ph in phases:
+        print(f"== c1 {ph} (arms: {', '.join(cfg['arms'])}; langs: {len(cfg['langs'])} x {cfg['n_per_lang']})", flush=True)
+        if ph == "generate":
+            gen.generate_phase(cfg, a.out, shard)
+        elif ph == "score":
+            evalphase.score_phase(cfg, a.out)
+        elif ph == "judge":
+            evalphase.judge_phase(cfg, a.out, shard)
+        else:
+            evalphase.report_phase(cfg, a.out, a.log_runs)
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="parpar")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -94,5 +109,13 @@ def main(argv=None):
     r.add_argument("--log-runs", help="append one row per language to this runs.csv")
     r.add_argument("--cycle", default="C0")
     r.set_defaults(f=cmd_run)
+    c = sub.add_parser("c1", help="C1 bake-off: few-shot + hard ban + generate-N rerank")
+    c.add_argument("phase", choices=["generate", "score", "judge", "report", "all"])
+    c.add_argument("--config", default="configs/c1_fewshot_ban_rerank.json")
+    c.add_argument("--out", default="outputs/c1")
+    c.add_argument("--shard", default="0/1", help="i/k: this process takes models (or judges) with index %% k == i")
+    c.add_argument("--set", help="JSON dict merged over the config, e.g. '{\"n_per_lang\": 5}'")
+    c.add_argument("--log-runs", help="append the macro rows to this runs.csv (report phase)")
+    c.set_defaults(f=cmd_c1)
     a = p.parse_args(argv)
     return a.f(a)

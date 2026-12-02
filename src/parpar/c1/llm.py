@@ -1,0 +1,119 @@
+"""HF chat model wrapper: 4-bit loading, batched greedy/sampled generation, bans, digit probabilities."""
+import gc
+import time
+
+from .. import generate as base_generate
+
+
+class Chat:
+    def __init__(self, spec):
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        self.torch, self.spec, self.hf = torch, spec, spec["hf"]
+        self.cuda = torch.cuda.is_available()
+        self.device = "cuda" if self.cuda else ("mps" if torch.backends.mps.is_available() else "cpu")
+        self.tok = AutoTokenizer.from_pretrained(self.hf)
+        self.tok.padding_side = "left"
+        if self.tok.pad_token is None:
+            self.tok.pad_token = self.tok.eos_token
+        kw = {}
+        quant = spec.get("quant", "none")
+        if self.cuda:
+            kw["dtype"] = torch.float16  # T4: no bf16
+            if quant == "4bit":
+                from transformers import BitsAndBytesConfig
+                kw["quantization_config"] = BitsAndBytesConfig(
+                    load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.float16,
+                    bnb_4bit_use_double_quant=True)
+            kw["device_map"] = {"": 0}
+        else:  # local smoke: fp32 + eager attention (fp16 on MPS gives garbage, see C0)
+            kw["dtype"] = torch.float32
+            kw["attn_implementation"] = "eager"
+            if quant == "4bit":
+                print(f"[llm] {self.hf}: 4-bit needs CUDA, loading full precision", flush=True)
+        t = time.time()
+        self.model = AutoModelForCausalLM.from_pretrained(self.hf, **kw)
+        if not self.cuda:
+            self.model.to(self.device)
+        self.model.eval()
+        self.load_s = time.time() - t
+        self.chat_kwargs = spec.get("chat_kwargs", {})
+
+    def unload(self):
+        del self.model
+        gc.collect()
+        if self.cuda:
+            self.torch.cuda.empty_cache()
+
+    def render(self, conv):
+        return self.tok.apply_chat_template(conv, tokenize=False, add_generation_prompt=True, **self.chat_kwargs)
+
+    def _enc(self, convs):
+        texts = [self.render(c) for c in convs]
+        return self.tok(texts, return_tensors="pt", padding=True, add_special_tokens=False).to(self.device)
+
+    def probe(self):
+        """Finite logits and a non-garbage reply, else the model is skipped (fp16 can overflow, e.g. Gemma)."""
+        enc = self._enc([[{"role": "user", "content": "Reply with the single word: OK"}]])
+        with self.torch.no_grad():
+            logits = self.model(**enc).logits[:, -1].float()
+        if not bool(self.torch.isfinite(logits).all()):
+            return False, "non-finite logits"
+        out = self.generate([[{"role": "user", "content": "Write one short sentence about the sea."}]],
+                            max_new_tokens=24)[0][0]
+        letters = sum(ch.isalpha() for ch in out)
+        return (letters >= 8, f"probe output: {out[:60]!r}")
+
+    def generate(self, convs, max_new_tokens=96, sample=False, n=1, temperature=0.8, top_p=0.95,
+                 bans=None, bs=8, seed=0):
+        """Return, for each conversation, a list of n cleaned-by-caller raw strings."""
+        out = []
+        for i in range(0, len(convs), bs):
+            part = convs[i:i + bs]
+            b = bans[i:i + bs] if bans else None
+            out += self._gen_batch(part, b, max_new_tokens, sample, n, temperature, top_p, seed + i)
+        return out
+
+    def _gen_batch(self, convs, bans, mnt, sample, n, temperature, top_p, seed):
+        torch = self.torch
+        try:
+            enc = self._enc(convs)
+            kw = dict(max_new_tokens=mnt, pad_token_id=self.tok.pad_token_id)
+            if sample:
+                torch.manual_seed(seed)
+                kw.update(do_sample=True, temperature=temperature, top_p=top_p, top_k=50, num_return_sequences=n)
+            else:
+                kw.update(do_sample=False, temperature=None, top_p=None, top_k=None)
+            if bans and any(bans):
+                from transformers import LogitsProcessorList
+                from .ban import BanProcessor
+                kw["logits_processor"] = LogitsProcessorList([BanProcessor(bans, n if sample else 1)])
+            with torch.no_grad():
+                gen = self.model.generate(**enc, **kw)
+            texts = self.tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+            k = n if sample else 1
+            return [texts[j * k:(j + 1) * k] for j in range(len(convs))]
+        except torch.cuda.OutOfMemoryError:
+            if len(convs) == 1:
+                raise
+            torch.cuda.empty_cache()
+            h = len(convs) // 2
+            return (self._gen_batch(convs[:h], bans[:h] if bans else None, mnt, sample, n, temperature, top_p, seed)
+                    + self._gen_batch(convs[h:], bans[h:] if bans else None, mnt, sample, n, temperature, top_p, seed + h))
+
+    def digit_expectations(self, convs, bs=8, choices=("0", "1", "2", "3")):
+        """Expected value of the answer digit from the next-token distribution restricted to `choices`."""
+        torch = self.torch
+        ids = [self.tok.encode(c, add_special_tokens=False)[-1] for c in choices]
+        res = []
+        for i in range(0, len(convs), bs):
+            enc = self._enc(convs[i:i + bs])
+            with torch.no_grad():
+                lg = self.model(**enc).logits[:, -1, ids].float()
+            p = torch.softmax(lg, dim=-1)
+            vals = torch.tensor([float(c) for c in choices], device=p.device)
+            res += (p * vals).sum(-1).tolist()
+        return res
+
+
+clean = base_generate.clean

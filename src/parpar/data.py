@@ -72,3 +72,8 @@ def validate_predictions(pred, blind=None):
             errors.append(f"ids differ from blind file: {len(missing)} missing, {len(extra)} extra"
                           + ("" if missing or extra else ", order differs"))
     return errors
+
+
+def usable(gold):
+    """Drop gold items with both references blank (official evaluate.py raises on them)."""
+    return [g for g in gold if any(l.split(":", 1)[1].strip() for l in g["label"])]
