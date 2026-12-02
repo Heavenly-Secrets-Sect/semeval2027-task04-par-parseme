@@ -18,3 +18,12 @@ Result: gated BERTScore (n=10 per lang, single deterministic run, no CI): copy 0
 Why: JA drifts to Chinese on some outputs; PL/FR sometimes change meaning (e.g. "Większa" became "Mniejsza") or leave the idiom; BERTScore does not penalise this. Gate counts a token removal anywhere in the MWE, so small unrelated edits pass. First attempt with fp16 on MPS returned NaN ("!!!!") and scored 47 on garbage: discarded, shows the metric rewards even gibberish that passes the gate.
 Decision: continue -> next H: few-shot prompting plus a larger open model on a Kaggle T4 (see report), 50 sentences per language, 3 seeds of the sample.
 Needs user: none
+
+## C1 · planned 2026-12-02 · release none yet (needs the user's go; kaggle-run.yml stays STAGE=smoke)
+H: On 13 languages, 5-shot prompting from train (arm 2), a hard logit ban on the idiom's first subwords (arm 3) and generate-8 + rerank (arm 4) each raise the gate pass rate and the calibrated-judge manual score over prompted zero-shot (arm 1), without raising wrong-language or garbage rates | kill if: steering dropped when the hard ban passes the gate at least as often; verifier dropped if judge AUC < 0.85; a model dropped if KA/HE/FA wrong-language > 20%
+Run: stage `c1_fewshot_ban_rerank`, config `configs/c1_fewshot_ban_rerank.json`; 3 open-weight ungated models in 4-bit (Qwen2.5-7B-Instruct, unsloth mirror of Gemma-3-12B-it, Qwen3-8B), 13 languages x 50 train sentences (seed 42), arms a1_zeroshot, a2_fewshot, a3_ban, a4_rerank (+ ablations a4_nobt, a4_nodiv); steering (a5_steer_a<alpha>) off by default, `C1_SET='{"steering":{"enabled":true}}'`; judge from another family (Gemma-3 mirror, else Mistral-7B-v0.3, else Qwen2.5-7B); 1 sample of the train data, single seed; GPU-h estimate 3-4 on 2xT4 (ledger: 0 spent)
+Result: not run. Local smoke only (Qwen2.5-0.5B, 2 languages x 4 sentences, SmolLM2-360M judge): pipeline, validator, scoring, judge, calibration and report run end to end; numbers meaningless.
+Why: -
+Decision: pending the user's go -> next H: after C1, keep the best arm per model, then consider LoRA on train paraphrases (grouped CV) or a two-stage gloss-then-paraphrase.
+Needs user: approval to publish a release for the C1 run and change kaggle-run.yml to `run: "STAGE=c1_fewshot_ban_rerank bash run_kaggle.sh {session}"` with `budget_hours: 5`.
+

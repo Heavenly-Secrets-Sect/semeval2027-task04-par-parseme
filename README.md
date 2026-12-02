@@ -29,5 +29,26 @@ Scoring reuses the organizers' `tools/evaluate.py` unchanged (gate + BERTScore).
 Kaggle (when a release is made; `kaggle-run.yml` stays on `STAGE=smoke` until you change it):
 `STAGE=baseline BASE_N=50 bash run_kaggle.sh <session>` (resume-safe, one zip in `$CI_OUTPUT_DIR`).
 
+## C1 bake-off (stage `c1_fewshot_ban_rerank`)
+Arms per model and language (13 languages x 50 train sentences, seed 42): `a1_zeroshot`, `a2_fewshot` (5 same-language shots),
+`a3_ban` (5-shot + logit ban on the first subword of every idiom component and inflection; the idiom is found by a first LLM pass),
+`a4_rerank` (arm 3 + 8 sampled candidates, reranked by an MWE-absence check on all content forms, LaBSE similarity floor,
+back-translation-to-English verifier and a diversity term), ablations `a4_nobt`, `a4_nodiv`; optional `a5_steer_a<alpha>`
+(MWE-suppression steering, off by default). Models and judges are set in `configs/c1_fewshot_ban_rerank.json`
+(Qwen2.5-7B-Instruct, Gemma-3-12B mirror, Qwen3-8B; all ungated; official Gemma-3 and Aya-Expanse are gated).
+```
+export PYTHONPATH=src
+# local smoke on a tiny ungated model (Mac, no GPU): generate -> score -> judge -> report
+ALLOW_NO_GPU=1 SKIP_PIP=1 PYTHON=.venv/bin/python STAGE=c1_smoke bash run_kaggle.sh 1
+# phases one by one
+.venv/bin/python -m parpar c1 generate --config configs/c1_smoke.json --out outputs/c1_smoke   # also: score, judge, report, all
+# Kaggle (2xT4, after a release and with kaggle-run.yml changed by hand; resume-safe, one zip):
+STAGE=c1_fewshot_ban_rerank bash run_kaggle.sh <session>    # C1_SET='{"n_per_lang": 10}' shrinks it, C1_SHARDS=1 uses one GPU
+```
+Outputs in the zip (`c1/`): `<model>/<arm>/<LANG>/test.system.json` (schema-valid), `metrics.csv` (per model, arm, language and
+MACRO: gated BERTScore, gate pass, diversity, garbage/copy/wrong-language rates, judge I/S/G and manual, extraction F1),
+`calibration.csv` (judge and verifier AUC per corruption), `decisions.json` (kill criteria), `runs_rows.csv`, `gating*.json`.
+Always read the gate, garbage and wrong-language columns next to BERTScore. Code: `src/parpar/c1/`.
+
 ## Results
-C0 smoke only (10 sentences per language, one deterministic run, not a dev estimate): see `cycles.md`.
+C0 smoke only (10 sentences per language, one deterministic run, not a dev estimate): see `cycles.md`. C1 is implemented and smoke-tested locally; not yet run on Kaggle.

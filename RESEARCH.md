@@ -14,3 +14,8 @@ Last updated: 2026-12-02. Not imported by CLAUDE.md (long): read it when plannin
 C1 = method 1 on 13 languages. Kill if gated BERTScore does not beat zero-shot 1.5B by more than 1 SD AND the meaning-change rate (manual spot check) rises. Decide first how to check meaning without native speakers: BERTScore alone is a weak proxy for the manual ranking.
 ## Risks
 Manual evaluation by native experts is the main ranking; low-resource languages (KA, HE, FA); idiom detection is not marked in the blind file; Codabench link not yet published.
+## Model gating and licences (checked on the Hugging Face API, 2026-12-02)
+- Ungated: Qwen/Qwen2.5-7B-Instruct (apache-2.0), Qwen/Qwen3-8B (apache-2.0), mistralai/Mistral-7B-Instruct-v0.3 (apache-2.0), unsloth/gemma-3-12b-it-bnb-4bit and unsloth/gemma-3-4b-it (mirrors, Gemma terms), LaBSE, bge-m3, facebook/fasttext-language-identification (cc-by-nc), cis-lmu/glotlid.
+- Gated: google/gemma-3-12b-it and gemma-3-4b-it (manual), CohereLabs/aya-expanse-8b (auto, cc-by-nc), meta-llama/Llama-3.1-8B-Instruct (manual). The Kaggle session has no token, so these are not used.
+- Known risk: Gemma-3 overflows in fp16 (bf16 recommended); T4 has no bf16.
+

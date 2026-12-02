@@ -10,12 +10,15 @@ Last updated: 2026-12-02. Update this file at the end of every working session. 
 - Dates: Blind test (test.blind.json) in the GitLab repo in early January 2027; evaluation 10-31 Jan (31 Jan primary, 22 Jan possible for manual evaluation); workshop 18-19 Aug 2027. Codabench link not yet published ("in a few weeks").
 
 ## Current state
-- Phase: Khởi động (C0 done)
+- Phase: Khởi động (C0 done; C1 stage implemented and smoke-tested locally, not run on Kaggle)
 - C0 done: loader, validator, organizers' metrics wired, small-LLM generation on Mac. fp16 on MPS gave garbage that still scored 47 (BERTScore does not penalise it): fp32 + eager attention is required. 1,601 train sentences on disk vs 1,742 on the page.
 - Numbers: Gated BERTScore on 10 train sentences per language (one run, not a dev estimate): Qwen2.5-1.5B-Instruct FR 71.9, PL 61.3, JA 30.8 (mean 54.7); copy baseline 0.
 
 ## Next step
-- Decide how to check meaning without native speakers. C1: few-shot from train with a 7-9B open model vs zero-shot 1.5B, 13 languages x 50 sentences, ~1-2 GPU-h (needs approval). PROTOCOL.md is still a draft.
+- C1 (stage `c1_fewshot_ban_rerank`, ~3-4 GPU-h on 2xT4) is ready and needs the user's go: publish a release after changing kaggle-run.yml to `run: "STAGE=c1_fewshot_ban_rerank bash run_kaggle.sh {session}"` and `budget_hours: 5` (still `STAGE=smoke` now). Then download the zip into `runs_inbox/`, merge `runs_rows.csv` into runs.csv, fill the C1 card from `metrics.csv` and `decisions.json`.
+- Local check: `ALLOW_NO_GPU=1 SKIP_PIP=1 PYTHON=.venv/bin/python STAGE=c1_smoke bash run_kaggle.sh 1`; unit tests: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests` (25 pass).
 
 ## Open questions and unverified items
-- Native-speaker evaluation source; submission limit; guideline PDFs and data wiki not fully read.
+- Native-speaker evaluation source (none; LLM judge from another family is only trusted at calibration AUC >= 0.85); submission limit; guideline PDFs and data wiki not fully read.
+- Gemma-3 in fp16 on T4 may overflow (Google recommends bf16): the start-up probe skips the model if logits are not finite. Official google/gemma-3-* and Aya-Expanse are gated on Hugging Face (no token on Kaggle): C1 uses the ungated unsloth Gemma-3-12B mirror (Gemma terms still apply) and does not use Aya.
+- fastText lid218 is CC-BY-NC and GlotLID licence is `other`: used only to measure, not to train.
