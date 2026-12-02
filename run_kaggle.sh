@@ -10,7 +10,7 @@ mkdir -p "$OUT" "$WORK"
 # keep everything the session prints, and on ANY failure leave a zip with it (the first bake-off died with exit 4 and no artifact)
 exec > >(tee -a "$WORK/session.log") 2>&1
 # c1b_night keeps a rolling partial zip named like the final one; on failure it is replaced by the FAILED zip (one zip only)
-trap 'rc=$?; if [ $rc -ne 0 ]; then [ "$STAGE" = "c1b_night" ] && rm -f "$OUT/${STAGE}_s${SESSION}.zip"; if ! ls "$OUT"/*.zip >/dev/null 2>&1; then ( cd "$WORK" && zip -qr "$OUT/${STAGE}_s${SESSION}_FAILED.zip" . ) || true; fi; fi' EXIT
+trap 'rc=$?; if [ $rc -ne 0 ]; then [ "$STAGE" = "c1b_night" ] && rm -f "$OUT/${STAGE}_s${SESSION}.zip"; if ! ls "$OUT"/*.zip >/dev/null 2>&1; then ( cd "$WORK" && zip -qr "$OUT/${STAGE}_s${SESSION}_FAILED.zip" . -x "sharedtask-data/*" "par-parseme/*" ) || true; fi; fi' EXIT
 
 # c1_smoke may run without a GPU only when ALLOW_NO_GPU=1 (local check on a tiny model); everything else needs one.
 if ! nvidia-smi -L 2>/dev/null | grep -q GPU; then
@@ -51,7 +51,7 @@ case "$STAGE" in
     C1OUT="$WORK/c1"
     if [ "${SKIP_PIP:-0}" != "1" ]; then
       # keep Kaggle's torch; transformers >= 4.51 is needed for Qwen3 and Gemma-3
-      $PY -m pip install -q -U "transformers>=4.51" accelerate "bitsandbytes>=0.45" sentence-transformers \
+      $PY -m pip install -q -U "transformers>=4.56" accelerate "bitsandbytes>=0.45" sentence-transformers \
         huggingface_hub bert-score regex jsonschema spacy sudachipy sudachidict_core
       $PY -m pip install -q fasttext-wheel || echo "fasttext unavailable: language-ID falls back to the script check" >&2
       $PY -m spacy download ja_core_news_sm
@@ -95,7 +95,7 @@ case "$STAGE" in
     SEEDS="${C1B_SEEDS:-42 123 2024}"
     get_data
     if [ "${SKIP_PIP:-0}" != "1" ]; then
-      $PY -m pip install -q -U "transformers>=4.51" accelerate "bitsandbytes>=0.45" sentence-transformers \
+      $PY -m pip install -q -U "transformers>=4.56" accelerate "bitsandbytes>=0.45" sentence-transformers \
         huggingface_hub bert-score regex jsonschema spacy sudachipy sudachidict_core
       $PY -m pip install -q fasttext-wheel || echo "fasttext unavailable: language-ID falls back to the script check" >&2
       $PY -m spacy download ja_core_news_sm

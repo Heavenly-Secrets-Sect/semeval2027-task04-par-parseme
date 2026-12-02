@@ -307,7 +307,7 @@ def decisions(cfg, rows, macros, calib):
     primary = cfg["lid"][0]
     col = f"wrong_lang_{primary}"
     for model in sorted({r["model"] for r in rows}):
-        rs = [r for r in rows if r["model"] == model and r["lang"] in k["langs"] and r["arm"] in ("a1_zeroshot", "a2_fewshot", "a3_ban")]
+        rs = [r for r in rows if r["model"] == model and r["lang"] in k["langs"] and r["arm"] in ("a1_zeroshot", "a2_fewshot", "a3_ban", "z3_zs_ban")]
         rate = _mean([r.get(col, NAN) for r in rs])
         src = _mean([r.get(f"src_wrong_lang_{primary}", NAN) for r in rs])
         drop = rate == rate and rate > k["wrong_lang_max"]
