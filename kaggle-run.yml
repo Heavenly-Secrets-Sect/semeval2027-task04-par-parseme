@@ -1,8 +1,9 @@
 # Run manifest for the message-talisman Kaggle bot (see message-talisman/docs/kaggle-ci).
 notebook: par-parseme-ci        # dedicated CI slug; never reuse a hand-run notebook
-sessions: 1
+sessions: 2            # session 1 = Qwen2.5-7B (zero-shot vs few-shot arms), session 2 = Qwen3-8B (own session)
 accelerator: gpu       # 2 x Tesla T4
 internet: true         # needed to clone the repo, pip and download models/datasets
-budget_hours: 5        # c1_fewshot_ban_rerank (~3-5 GPU-h); resume-safe
+budget_hours: 10       # c1b_night: smoke gate + 3 seeds, about 5-7 h per session; stops starting work 40 min before the budget
+est_hours: 6           # per session (estimate, unmeasured for the new arms)
 setup: ""
-run: "STAGE=c1_fewshot_ban_rerank bash run_kaggle.sh {session}"
+run: "STAGE=c1b_night bash run_kaggle.sh {session}"

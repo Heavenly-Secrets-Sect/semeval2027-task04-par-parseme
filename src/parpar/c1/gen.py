@@ -5,7 +5,8 @@ from pathlib import Path
 
 from .. import data
 from . import ban, common, config, idiom, prompts, rerank, steer
-from .config import A1, A2, A3, A4, A4_NOBT, A4_NODIV, RERANK_ARMS
+from .config import (A1, A2, A2B, A3, A4, A4_NOBT, A4_NODIV, RERANK_ARMS, SPAN_ARMS, Z3, Z4, Z4_NODIV,
+                     Z_RERANK_ARMS, ZERO_SHOT_ARMS)
 from .embed import Embedder
 from .langid import LangID
 from .llm import Chat, clean
@@ -38,38 +39,47 @@ def span_info(cfg, lang, item, ext):
     return (p["idiom"] if p else ""), idiom.extracted_forms(p, lang, cfg["ban"])
 
 
+def _shots(cfg, lang, it, pool, arm):
+    """Few-shot examples; arm a2b (or shot_filter.clean_only) keeps only shots whose reference removes the idiom."""
+    clean_only = arm == A2B or cfg["shot_filter"]["clean_only"]
+    return prompts.pick_shots(it, pool, cfg["n_shots"], cfg["seed"], cfg["shot_style"],
+                              lang=lang if clean_only else None, ban_cfg=cfg["ban"])
+
+
 def run_simple(chat, cfg, arm, lang, items, pool, ext, bans_for=None, bs=None):
-    """Arms 1, 2, 3 and the steering arms: one greedy completion per sentence."""
+    """Arms 1, 2, 2b, 3, z3 and the steering arms: one greedy completion per sentence."""
     seed, style, k = cfg["seed"], cfg["shot_style"], cfg["n_shots"]
     convs, spans, forms_l = [], [], []
     for it in items:
-        shots = [] if arm == A1 else prompts.pick_shots(it, pool, k, seed, style)
-        if arm == A3:
+        shots = [] if arm in ZERO_SHOT_ARMS else _shots(cfg, lang, it, pool, arm)
+        strict = arm == A2B
+        if arm in (A3, Z3):
             sp, forms = span_info(cfg, lang, it, ext)
             convs.append(prompts.rewrite_conv(lang, it, shots, style, span=sp))
             spans.append(sp); forms_l.append(forms)
         else:
-            convs.append(prompts.rewrite_conv(lang, it, shots, style))
+            convs.append(prompts.rewrite_conv(lang, it, shots, style, strict=strict))
     bans = None
-    if arm == A3:
+    if arm in (A3, Z3):
         bans = [ban.build_ban(chat.tok, f, it["raw_text"], lang, cfg["ban"]) if f else None
                 for it, f in zip(items, forms_l)]
     raw = chat.generate(convs, max_new_tokens=cfg["max_new_tokens"], bans=bans, bs=_bs(cfg))
     preds = [clean(r[0], it["raw_text"]) for r, it in zip(raw, items)]
     per = [{"sid": it["source_sent_id"], "raw": r[0]} for it, r in zip(items, raw)]
-    if arm == A3:
+    if arm in (A3, Z3):
         for p, sp, f, b in zip(per, spans, forms_l, bans):
             p.update(span=sp, forms=f, n_banned=len(b["single"]) + len(b["pair"]) if b else 0)
     return preds, per
 
 
-def run_candidates(chat, cfg, lang, items, pool, ext, greedy, emb, lids, dirm):
-    """Arm 4 pool: greedy (arm 3) + N sampled under the ban; features per candidate."""
+def run_candidates(chat, cfg, lang, items, pool, ext, greedy, emb, lids, dirm, zero_shot=False):
+    """Arm 4 / z4 pool: greedy (arm 3 / z3) + N sampled under the ban; features per candidate."""
     seed, style, k = cfg["seed"], cfg["shot_style"], cfg["n_shots"]
     convs, forms_l, bans = [], [], []
     for it in items:
         sp, forms = span_info(cfg, lang, it, ext)
-        convs.append(prompts.rewrite_conv(lang, it, prompts.pick_shots(it, pool, k, seed, style), style, span=sp))
+        shots = [] if zero_shot else prompts.pick_shots(it, pool, k, seed, style)
+        convs.append(prompts.rewrite_conv(lang, it, shots, style, span=sp))
         forms_l.append(forms)
         bans.append(ban.build_ban(chat.tok, forms, it["raw_text"], lang, cfg["ban"]) if forms else None)
     raw = chat.generate(convs, max_new_tokens=cfg["max_new_tokens"], sample=True, n=cfg["n_candidates"],
@@ -85,19 +95,23 @@ def run_candidates(chat, cfg, lang, items, pool, ext, greedy, emb, lids, dirm):
     flat = [(i, t) for i, ts in enumerate(pools) for t in ts]
     src_emb = emb.encode([it["raw_text"] for it in items])
     c_emb = emb.encode([t for _, t in flat])
-    # back-translation to English (verifier): source once, then every candidate
-    bt_src = [r[0].strip() for r in chat.generate([prompts.translate_conv(lang, it["raw_text"]) for it in items],
-                                                  max_new_tokens=cfg["max_new_tokens"], bs=_bs(cfg) * 2)]
-    bt_c = [r[0].strip() for r in chat.generate([prompts.translate_conv(lang, t) for _, t in flat],
-                                                max_new_tokens=cfg["max_new_tokens"], bs=_bs(cfg) * 2)]
-    bt_src_e = emb.encode(bt_src)
-    bt_c_e = emb.encode(bt_c)
+    use_bt = cfg["bt"]["enabled"]
+    if use_bt:  # back-translation to English (verifier): source once, then every candidate
+        bt_src = [r[0].strip() for r in chat.generate([prompts.translate_conv(lang, it["raw_text"]) for it in items],
+                                                      max_new_tokens=cfg["max_new_tokens"], bs=_bs(cfg) * 2)]
+        bt_c = [r[0].strip() for r in chat.generate([prompts.translate_conv(lang, t) for _, t in flat],
+                                                    max_new_tokens=cfg["max_new_tokens"], bs=_bs(cfg) * 2)]
+        bt_src_e = emb.encode(bt_src)
+        bt_c_e = emb.encode(bt_c)
+    else:
+        bt_src = [""] * len(items)
     cands = [[] for _ in items]
     for j, (i, t) in enumerate(flat):
         cands[i].append({
-            "text": t, "sim": float((src_emb[i] * c_emb[j]).sum()), "bt": float((bt_src_e[i] * bt_c_e[j]).sum()),
+            "text": t, "sim": float((src_emb[i] * c_emb[j]).sum()),
+            "bt": float((bt_src_e[i] * bt_c_e[j]).sum()) if use_bt else None,
             "lang_ok": not lids[0].wrong(t, lang), "absent": idiom.all_absent(t, forms_l[i], lang),
-            "bt_text": bt_c[j]})
+            "bt_text": bt_c[j] if use_bt else ""})
     return [{"sid": it["source_sent_id"], "forms": f, "bt_src": b, "cands": c}
             for it, f, b, c in zip(items, forms_l, bt_src, cands)]
 
@@ -105,8 +119,9 @@ def run_candidates(chat, cfg, lang, items, pool, ext, greedy, emb, lids, dirm):
 def select_variant(cfg, lang, items, pools, arm):
     used, preds, per = rerank.new_used(), [], []
     for it, p in zip(items, pools):
-        i, info = rerank.select(p["cands"], it["raw_text"], lang, used, cfg, use_bt=arm != A4_NOBT,
-                                use_div=arm != A4_NODIV)
+        i, info = rerank.select(p["cands"], it["raw_text"], lang, used, cfg,
+                                use_bt=arm != A4_NOBT and cfg["bt"]["enabled"],
+                                use_div=arm not in (A4_NODIV, Z4_NODIV))
         text = p["cands"][i]["text"]
         rerank.update_used(used, text, it["raw_text"], lang)
         preds.append(text)
@@ -167,6 +182,9 @@ def build_calib(chat, cfg, emb, out):
         if o != r["lang"]:
             wl.append({**r, "kind": "wrong_language", "y": 0, "text": others[o]})
     rows += wl
+    if not cfg["bt"]["enabled"]:  # verifier off: the judge calibration needs no back-translations
+        data.write_json(f, rows)
+        return
     texts = list({r["text"] for r in rows} | {r["src"] for r in rows})
     lang_of = {}
     for r in rows:
@@ -187,8 +205,10 @@ def generate_phase(cfg, out, shard=(0, 1)):
     status = {}
     lids = [LangID(b) for b in cfg["lid"]]
     emb = Embedder(cfg["embedder"])
+    by_lang = cfg["shard_by"] == "lang"
+    langs = [l for j, l in enumerate(cfg["langs"]) if not by_lang or j % shard[1] == shard[0]]
     for mi, m in enumerate(cfg["models"]):
-        if mi % shard[1] != shard[0]:
+        if not by_lang and mi % shard[1] != shard[0]:
             continue
         name = m["name"]
         if gate[name]["gated"] and not common.has_token():
@@ -209,30 +229,41 @@ def generate_phase(cfg, out, shard=(0, 1)):
         direction = None
         if cfg["steering"]["enabled"]:
             direction = steering_direction(chat, cfg, dirm) if any(config.is_steer(a) for a in cfg["arms"]) else None
-        for lang in cfg["langs"]:
+        stop = False
+        for lang in langs:
+            if stop:
+                break
             items, pool = common.sample_items(cfg, lang)
-            need_span = any(a in cfg["arms"] for a in (A3, A4) + RERANK_ARMS)
+            need_span = any(a in cfg["arms"] for a in SPAN_ARMS)
             ext = extract_spans(chat, cfg, lang, items, pool, dirm) if need_span and cfg["idiom_source"] == "llm" else {}
             for arm in cfg["arms"]:
                 d = common.arm_dir(out, m, arm, lang)
                 if common.done(d):
                     continue
+                if common.past_deadline("C1B_GEN_DEADLINE"):  # budget: stop starting new arms, the caller zips what exists
+                    print(f"[gen] deadline reached before {name} {arm} {lang}; stopping generation", flush=True)
+                    status[name]["stopped_at_deadline"] = f"{arm} {lang}"
+                    stop = True
+                    break
                 with common.Timer() as t:
                     if config.is_steer(arm):
                         alpha = config.steer_alpha(arm)
                         with steer.steering(chat, direction, alpha):
                             preds, per = run_simple(chat, cfg, A2, lang, items, pool, ext)
                         extra = {"alpha": alpha, "layer": direction["layer"]}
-                    elif arm in (A1, A2, A3):
+                    elif arm in (A1, A2, A2B, A3, Z3):
                         preds, per = run_simple(chat, cfg, arm, lang, items, pool, ext)
                         extra = {}
-                    else:  # rerank family: pool built once under A4, variants reuse it
-                        pf = common.arm_dir(out, m, A4, lang) / "pool.json"
+                    else:  # rerank family: pool built once under A4 (few-shot base) or Z4 (zero-shot base), variants reuse it
+                        zs = arm in Z_RERANK_ARMS
+                        owner, base = (Z4, Z3) if zs else (A4, A3)
+                        pf = common.arm_dir(out, m, owner, lang) / "pool.json"
                         if not pf.exists():
-                            g = data.read_json(common.arm_dir(out, m, A3, lang) / "test.system.json") \
-                                if A3 in cfg["arms"] and common.done(common.arm_dir(out, m, A3, lang)) else None
-                            greedy = [x["prediction"] for x in g] if g else run_simple(chat, cfg, A3, lang, items, pool, ext)[0]
-                            data.write_json(pf, run_candidates(chat, cfg, lang, items, pool, ext, greedy, emb, lids, dirm))
+                            g = data.read_json(common.arm_dir(out, m, base, lang) / "test.system.json") \
+                                if base in cfg["arms"] and common.done(common.arm_dir(out, m, base, lang)) else None
+                            greedy = [x["prediction"] for x in g] if g else run_simple(chat, cfg, base, lang, items, pool, ext)[0]
+                            data.write_json(pf, run_candidates(chat, cfg, lang, items, pool, ext, greedy, emb, lids, dirm,
+                                                               zero_shot=zs))
                         preds, per = select_variant(cfg, lang, items, data.read_json(pf), arm)
                         extra = {}
                 common.write_arm(d, items, preds, {"model": m["hf"], "arm": arm, "lang": lang, "n": len(items),

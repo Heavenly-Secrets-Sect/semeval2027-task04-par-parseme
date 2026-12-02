@@ -91,6 +91,27 @@ def cmd_c1(a):
     return 0
 
 
+def cmd_c1b(a):
+    from .c1 import config
+    from .c1b import driver, summary
+    if a.action == "summary":
+        res = summary.write(a.root, a.out, a.model, a.reps)
+        print(summary.to_markdown(res))
+        return 0 if "error" not in res else 1
+    cfg = config.load(a.config, json.loads(a.set) if a.set else None)
+    if a.action == "n-candidates":
+        print(len(driver.candidates(cfg)))
+    elif a.action == "override":
+        print(json.dumps(driver.override(cfg, a.idx, a.seed, a.shard_by, json.loads(a.extra) if a.extra else None)))
+    elif a.action == "hf-id":
+        print(driver.candidates(cfg)[a.idx]["hf"])
+    elif a.action == "smoke-check":
+        probs = driver.smoke_check(cfg, a.out)
+        print("\n".join(probs) if probs else "SMOKE OK")
+        return 1 if probs else 0
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="parpar")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -117,5 +138,14 @@ def main(argv=None):
     c.add_argument("--set", help="JSON dict merged over the config, e.g. '{\"n_per_lang\": 5}'")
     c.add_argument("--log-runs", help="append the macro rows to this runs.csv (report phase)")
     c.set_defaults(f=cmd_c1)
+    b = sub.add_parser("c1b", help="C1b night stage helpers (candidates, overrides, smoke check, summary)")
+    b.add_argument("action", choices=["n-candidates", "override", "hf-id", "smoke-check", "summary"])
+    b.add_argument("--extra", help="JSON dict added to the override")
+    b.add_argument("--config", default="configs/c1b_qwen25.json")
+    b.add_argument("--set"); b.add_argument("--out", default="outputs/c1b"); b.add_argument("--root", default="outputs/c1b")
+    b.add_argument("--idx", type=int, default=0); b.add_argument("--seed", type=int, default=42)
+    b.add_argument("--shard-by", default="lang", dest="shard_by"); b.add_argument("--model")
+    b.add_argument("--reps", type=int, default=2000)
+    b.set_defaults(f=cmd_c1b)
     a = p.parse_args(argv)
     return a.f(a)

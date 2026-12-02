@@ -1,0 +1,91 @@
+{
+  "id": "c1b_qwen3",
+  "cycle": "C1b",
+  "seed": 42,
+  "n_per_lang": 25,
+  "n_shots": 5,
+  "n_candidates": 4,
+  "max_new_tokens": 96,
+  "gen_batch": 8,
+  "cand_batch": 2,
+  "arms": [
+    "a1_zeroshot",
+    "a2_fewshot",
+    "a2b_fewshot_fixed",
+    "z3_zs_ban",
+    "z4_zs_rerank",
+    "z4_nodiv"
+  ],
+  "bt": {
+    "enabled": false
+  },
+  "judge_flags": true,
+  "calib": {
+    "enabled": true,
+    "n_per_lang": 10
+  },
+  "embedder": "sentence-transformers/LaBSE",
+  "lid": [
+    "lid218",
+    "glotlid"
+  ],
+  "idiom_source": "llm",
+  "steering": {
+    "enabled": false
+  },
+  "models": [
+    {
+      "name": "qwen3-8b",
+      "hf": "Qwen/Qwen3-8B",
+      "quant": "4bit",
+      "chat_kwargs": {
+        "enable_thinking": false
+      },
+      "note": "ungated apache-2.0 (checked 2026-12-02); thinking off"
+    }
+  ],
+  "generator_candidates": [
+    {
+      "name": "qwen3-8b",
+      "hf": "Qwen/Qwen3-8B",
+      "quant": "4bit",
+      "chat_kwargs": {
+        "enable_thinking": false
+      },
+      "note": "ungated apache-2.0 (checked 2026-12-02); thinking off"
+    },
+    {
+      "name": "llama3.1-8b",
+      "hf": "unsloth/Meta-Llama-3.1-8B-Instruct",
+      "quant": "4bit",
+      "note": "fallback 1: ungated mirror of Llama-3.1-8B-Instruct, Llama licence; availability UNVERIFIED"
+    },
+    {
+      "name": "hermes3-8b",
+      "hf": "NousResearch/Hermes-3-Llama-3.1-8B",
+      "quant": "4bit",
+      "note": "fallback 2: ungated, Llama-3.1 based; availability UNVERIFIED"
+    }
+  ],
+  "judges": [
+    {
+      "name": "judge-mistral-7b",
+      "hf": "mistralai/Mistral-7B-Instruct-v0.3",
+      "quant": "4bit",
+      "note": "ungated apache-2.0; calibration AUC 0.875 in C1"
+    },
+    {
+      "name": "judge-phi35-mini",
+      "hf": "microsoft/Phi-3.5-mini-instruct",
+      "quant": "4bit",
+      "note": "fallback judge, different family, ungated MIT; weak on KA/HE/FA: exploratory only (unverified)"
+    },
+    {
+      "name": "judge-qwen2.5-7b",
+      "hf": "Qwen/Qwen2.5-7B-Instruct",
+      "quant": "4bit",
+      "note": "used only for generators of another family"
+    }
+  ],
+  "_note": "C1b night stage, session 2: Qwen3-8B (thinking off) as the only generator, same protocol as session 1; falls back to the next ungated 8B instruct model if the smoke gate fails. Judge Mistral-7B (other family)."
+}

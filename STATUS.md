@@ -1,5 +1,5 @@
 # STATUS: semeval2027-task04-par-parseme
-Last updated: 2026-12-02. Update this file at the end of every working session. Research details: RESEARCH.md.
+Last updated: 2026-12-03. Update this file at the end of every working session. Research details: RESEARCH.md.
 
 ## Task
 - SemEval-2027 Task 4: Par-PARSEME: https://unidive.lisn.upsaclay.fr/doku.php?id=other-events:par-parseme
@@ -10,7 +10,7 @@ Last updated: 2026-12-02. Update this file at the end of every working session. 
 - Dates: Blind test (test.blind.json) in the GitLab repo in early January 2027; evaluation 10-31 Jan (31 Jan primary, 22 Jan possible for manual evaluation); workshop 18-19 Aug 2027. Codabench link not yet published ("in a few weeks").
 
 ## Current state
-- Phase: Khởi động (C0 and C1 done; C1 result card in cycles.md)
+- Phase: Khởi động (C0 and C1 done; C1b prepared for the night, result pending)
 - C0 done: loader, validator, organizers' metrics wired, small-LLM generation on Mac. fp16 on MPS gave garbage that still scored 47 (BERTScore does not penalise it): fp32 + eager attention is required. 1,601 train sentences on disk vs 1,742 on the page.
 - C1 done (release c1-bakeoff-004, session v3, 10,569 s on 2xT4): one generator Qwen2.5-7B-Instruct 4-bit, judge Mistral-7B-Instruct-v0.3, 13 languages x 25 train sentences (seed 42), 4 sampled candidates, steering not run. Kill criteria: wrong-language on KA/HE/FA 0.004 -> keep model; judge AUC 0.875 -> keep judge; back-translation verifier AUC 0.564 (kept by the rule but weak; a4_nobt shows no gain); steering off.
 - Exploratory reading (n=25 per language, one seed, one model, automatic metric only): zero-shot is best; the 5-shot arm is worse than zero-shot, probably because the few-shot prompt makes the model keep the idiom more (indirect evidence: highest copy rate and similarity to source; outputs not yet read); the ban recovers +11 points over its 5-shot base and fixes Georgian; rerank adds only +0.8 over ban. HE is weakest in every arm. Judge manual scores are saturated (~96) and not discriminative.
@@ -20,14 +20,10 @@ Last updated: 2026-12-02. Update this file at the end of every working session. 
 - C1 macro over 13 languages, gated MWE-BERTScore (gate pass rate): a1_zeroshot 59.19 (0.69); a2_fewshot 45.31 (0.51); a3_ban 56.42 (0.65); a4_rerank 57.21 (0.65); a4_nobt 57.09; a4_nodiv 57.26. Per-language table in cycles.md; raw files in metrics.csv and runs.csv (C1 rows).
 
 ## Next step
-Candidates, in this order, each needs the user's go before any Kaggle session:
-- (a) A zero-shot-based ban + rerank arm (the current ban and rerank arms are built on the 5-shot base, which underperforms).
-- (b) Inspect and fix the few-shot prompt: show only creative paraphrases, add an explicit instruction not to reuse the idiom's words.
-- (c) Qwen3-8B in its own session (one generator per session).
-- (d) Read a sample of outputs per language (FR, PT, PL, RO at least) to check meaning drift and whether a2 keeps the idiom; no native speakers available.
-- (e) Keep the steering arm off until the ban base is understood.
-- Variant budget: C1 spent fewer than the 6 planned (one model, no steering); recount before the next run.
-- Unit tests: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests` (25 pass).
+- C1b (night round) is PREPARED, not run: stage `c1b_night` in run_kaggle.sh, configs/c1b_qwen25.json (session 1) and configs/c1b_qwen3.json (session 2), kaggle-run.yml set to 2 sessions, budget 10 h. Needs the orchestrator's push and release (a retry needs a new commit). Card: cycles.md C1b. Arms: a1, a2 (control), a2b (repaired few-shot), z3 (zero-shot + ban), z4 (zero-shot ban + rerank), z4_nodiv; seeds 42/123/2024; kill rule z4 vs a2 on the paired CI.
+- After the zips come back: read `c1b_summary/c1b_summary.md` (paired table, kill decision, C1 reproduction check on seed 42), then read a sample of outputs per language (FR, PT, PL, RO) for meaning drift (no native speakers).
+- Parked until C1b: steering stays off; Gemma not used; Qwen3-8B only inside C1b session 2.
+- Unit tests: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests` (40 pass; pure Python, no downloads).
 
 ## Open questions and unverified items
 - Native-speaker evaluation source (none; LLM judge from another family is only trusted at calibration AUC >= 0.85); submission limit; guideline PDFs and data wiki not fully read.

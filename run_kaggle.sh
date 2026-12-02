@@ -9,7 +9,8 @@ WORK="${CI_WORK_DIR:-/kaggle/temp/work}"
 mkdir -p "$OUT" "$WORK"
 # keep everything the session prints, and on ANY failure leave a zip with it (the first bake-off died with exit 4 and no artifact)
 exec > >(tee -a "$WORK/session.log") 2>&1
-trap 'rc=$?; if [ $rc -ne 0 ] && ! ls "$OUT"/*.zip >/dev/null 2>&1; then ( cd "$WORK" && zip -qr "$OUT/${STAGE}_s${SESSION}_FAILED.zip" . ) || true; fi' EXIT
+# c1b_night keeps a rolling partial zip named like the final one; on failure it is replaced by the FAILED zip (one zip only)
+trap 'rc=$?; if [ $rc -ne 0 ]; then [ "$STAGE" = "c1b_night" ] && rm -f "$OUT/${STAGE}_s${SESSION}.zip"; if ! ls "$OUT"/*.zip >/dev/null 2>&1; then ( cd "$WORK" && zip -qr "$OUT/${STAGE}_s${SESSION}_FAILED.zip" . ) || true; fi; fi' EXIT
 
 # c1_smoke may run without a GPU only when ALLOW_NO_GPU=1 (local check on a tiny model); everything else needs one.
 if ! nvidia-smi -L 2>/dev/null | grep -q GPU; then
@@ -74,6 +75,99 @@ case "$STAGE" in
     fi
     $PY -m parpar c1 report --config "$CFG" --out "$C1OUT" ${SETARGS[@]+"${SETARGS[@]}"}
     [ -f "$C1OUT/metrics.csv" ] || { echo "no metrics.csv produced" >&2; exit 5; }
+    ;;
+  c1b_night)
+    # C1b night round (see cycles.md C1b). Session 1 = Qwen2.5-7B (zero-shot + ban + rerank vs few-shot arms),
+    # session 2 = Qwen3-8B (same protocol, own session; falls back to another ungated 8B if its smoke gate fails).
+    # Per seed: generate (one 4-bit generator per GPU process, languages split over the 2 GPUs) -> score -> judge -> report
+    # -> summary -> rolling zip. Resume-safe: finished arm/language folders are reused. Knobs: C1B_SEEDS, SKIP_PIP=1.
+    case "$SESSION" in
+      1) CFG="configs/c1b_qwen25.json" ;;
+      2) CFG="configs/c1b_qwen3.json" ;;
+      *) echo "c1b_night: unknown session $SESSION (1 = Qwen2.5-7B, 2 = Qwen3-8B)" >&2; exit 3 ;;
+    esac
+    T0=$(date +%s)
+    BUDGET_S=$($PY -c "import os;print(int(float(os.environ.get('BUDGET_HOURS','9'))*3600))")
+    END=$((T0 + BUDGET_S - 600))                       # 10 min margin before the budget
+    export C1B_GEN_DEADLINE=$((END - 2400))            # stop starting new arms 40 min before the end (score/judge/zip need it)
+    export C1B_JUDGE_DEADLINE=$((END - 600))
+    NEW_SEED_BEFORE=$((END - 7200))                    # a seed needs about 1.5 h: do not start one with less than 2 h left
+    SEEDS="${C1B_SEEDS:-42 123 2024}"
+    get_data
+    if [ "${SKIP_PIP:-0}" != "1" ]; then
+      $PY -m pip install -q -U "transformers>=4.51" accelerate "bitsandbytes>=0.45" sentence-transformers \
+        huggingface_hub bert-score regex jsonschema spacy sudachipy sudachidict_core
+      $PY -m pip install -q fasttext-wheel || echo "fasttext unavailable: language-ID falls back to the script check" >&2
+      $PY -m spacy download ja_core_news_sm
+    fi
+    cd "$REPO_DIR"
+    export PYTHONPATH=src
+    NGPU=$(nvidia-smi -L 2>/dev/null | grep -c GPU || true)
+    C1B="$WORK/c1b"; mkdir -p "$C1B"
+    pack() {  # rolling zip: write beside, then move over the previous one
+      local tmp; tmp="$(dirname "$WORK")/_pack_${SESSION}.tmp"
+      rm -f "$tmp"
+      ( cd "$WORK" && zip -qr "$tmp" . -x 'sharedtask-data/*' 'par-parseme/*' ) || true
+      [ -f "$tmp" ] && mv -f "$tmp" "$OUT/${STAGE}_s${SESSION}.zip"
+      return 0
+    }
+    # ---- smoke gate: the real generator and judge on 3 sentences x FR/KA, every arm; fails fast ----
+    SMOKE_X='{"langs":["FR","KA"],"n_per_lang":3,"n_candidates":2,"calib":{"enabled":true,"n_per_lang":3}}'
+    smoke_one() {
+      local SET; SET=$($PY -m parpar c1b override --config "$CFG" --idx "$1" --seed 42 --shard-by model --extra "$SMOKE_X") || return 1
+      rm -rf "$WORK/smoke"
+      CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 generate --config "$CFG" --out "$WORK/smoke" --set "$SET" &&
+      CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 score --config "$CFG" --out "$WORK/smoke" --set "$SET" &&
+      CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 judge --config "$CFG" --out "$WORK/smoke" --set "$SET" &&
+      CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 report --config "$CFG" --out "$WORK/smoke" --set "$SET" &&
+      $PY -m parpar c1b smoke-check --config "$CFG" --out "$WORK/smoke" --set "$SET"
+    }
+    NC=$($PY -m parpar c1b n-candidates --config "$CFG")
+    CHOSEN=""
+    for ((i = 0; i < NC; i++)); do
+      HFID=$($PY -m parpar c1b hf-id --config "$CFG" --idx "$i")
+      echo "== smoke gate: candidate $i $HFID"
+      if smoke_one "$i"; then CHOSEN="$i"; echo "== smoke gate passed with $HFID"; break; fi
+      echo "== smoke gate FAILED for $HFID" >&2
+      mv "$WORK/smoke" "$WORK/smoke_failed_$i" 2>/dev/null || true
+      rm -rf "${HF_HOME:-$HOME/.cache/huggingface}/hub/models--${HFID//\//--}"   # free disk before the next candidate
+    done
+    [ -n "$CHOSEN" ] || { echo "no generator candidate passed the smoke gate" >&2; exit 7; }
+    echo "$CHOSEN" > "$WORK/chosen_candidate.txt"
+    # ---- seeds ----
+    for SEED in $SEEDS; do
+      if [ "$(date +%s)" -gt "$NEW_SEED_BEFORE" ]; then echo "== not enough budget left, skipping seed $SEED and later"; break; fi
+      OUTS="$C1B/seed$SEED"
+      SET=$($PY -m parpar c1b override --config "$CFG" --idx "$CHOSEN" --seed "$SEED" --shard-by lang)
+      echo "== seed $SEED (set $SET)"
+      seed_ok=1
+      if [ "$NGPU" -ge 2 ]; then
+        CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 generate --config "$CFG" --out "$OUTS" --shard 0/2 --set "$SET" & p0=$!
+        CUDA_VISIBLE_DEVICES=1 $PY -m parpar c1 generate --config "$CFG" --out "$OUTS" --shard 1/2 --set "$SET" & p1=$!
+        wait $p0 || { echo "generate shard 0 failed (seed $SEED)" >&2; seed_ok=0; }
+        wait $p1 || { echo "generate shard 1 failed (seed $SEED)" >&2; seed_ok=0; }
+      else
+        $PY -m parpar c1 generate --config "$CFG" --out "$OUTS" --shard 0/1 --set "$SET" || { echo "generate failed (seed $SEED)" >&2; seed_ok=0; }
+      fi
+      if [ "$seed_ok" = 1 ]; then
+        CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 score --config "$CFG" --out "$OUTS" --set "$SET" || { echo "score failed (seed $SEED)" >&2; seed_ok=0; }
+      fi
+      if [ "$seed_ok" = 1 ]; then   # judge is secondary: a judge failure keeps the automatic metrics
+        CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 judge --config "$CFG" --out "$OUTS" --set "$SET" || echo "WARN judge failed (seed $SEED)" >&2
+        CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 report --config "$CFG" --out "$OUTS" --set "$SET" || { echo "report failed (seed $SEED)" >&2; seed_ok=0; }
+      fi
+      $PY -m parpar c1b summary --root "$C1B" --out "$WORK/c1b_summary" --reps 1000 || echo "WARN summary failed" >&2
+      pack
+      if [ "$seed_ok" != 1 ]; then
+        if [ "$SEED" = "${SEEDS%% *}" ]; then echo "first seed failed" >&2; exit 4; fi
+        echo "seed $SEED failed; keeping earlier seeds and finishing" >&2; break
+      fi
+    done
+    $PY -m parpar c1b summary --root "$C1B" --out "$WORK/c1b_summary" --reps 2000 || true
+    [ -f "$WORK/c1b_summary/c1b_summary.json" ] || { echo "no summary produced" >&2; exit 5; }
+    pack
+    ls -l "$OUT"
+    exit 0
     ;;
   *)
     echo "unknown STAGE=$STAGE" >&2; exit 3 ;;

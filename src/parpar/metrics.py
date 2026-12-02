@@ -56,8 +56,10 @@ def official():
     return _official
 
 
-def evaluate(gold_path, pred_path, is_ja=False):
-    """Scores as the official evaluate.py computes them (macro over sentences)."""
+def evaluate(gold_path, pred_path, is_ja=False, per_sentence=False):
+    """Scores as the official evaluate.py computes them (macro over sentences).
+    per_sentence=True adds "per_sentence": gated BERTScore (0-100) of each sentence in gold order, 0 if the gate
+    removed it; its mean equals "bertscore"."""
     ev = official()
     merged = ev.merge_gold_and_predictions(copy.deepcopy(read_json(gold_path)), read_json(pred_path))
     preds, crea, mini, orig, mask = ev.extract_references_and_predictions(merged, is_ja)
@@ -69,8 +71,14 @@ def evaluate(gold_path, pred_path, is_ja=False):
         f_m = ev.score(sel(preds), sel(mini), model_type="bert-base-multilingual-cased")[2]
         best = [max(float(a), float(b)) for a, b in zip(f_c, f_m)]
     ent, var, bal = ev.compute_diversities(preds, orig)
-    return {"n": len(preds), "n_gate_zero": len(preds) - len(kept),
-            "bertscore": 100 * sum(best) / len(preds), "entropy": ent, "variety": var, "balance": bal}
+    res = {"n": len(preds), "n_gate_zero": len(preds) - len(kept),
+           "bertscore": 100 * sum(best) / len(preds), "entropy": ent, "variety": var, "balance": bal}
+    if per_sentence:
+        per = [0.0] * len(preds)
+        for i, b in zip(kept, best):
+            per[i] = 100 * b
+        res["per_sentence"] = per
+    return res
 
 
 def reference_diversity(gold_path):

@@ -6,6 +6,11 @@ LANGS13 = "FR KA EL HE JA LV FA PL PT RO SL SV UK".split()
 A1, A2, A3, A4 = "a1_zeroshot", "a2_fewshot", "a3_ban", "a4_rerank"
 A4_NOBT, A4_NODIV = "a4_nobt", "a4_nodiv"  # ablations that reuse a4's candidate pool (no extra GPU)
 RERANK_ARMS = (A4, A4_NOBT, A4_NODIV)
+# C1b arms (see cycles.md C1b): a repaired few-shot prompt and a zero-shot base for ban and rerank
+A2B, Z3, Z4, Z4_NODIV = "a2b_fewshot_fixed", "z3_zs_ban", "z4_zs_rerank", "z4_nodiv"
+Z_RERANK_ARMS = (Z4, Z4_NODIV)
+ZERO_SHOT_ARMS = (A1, Z3, Z4, Z4_NODIV)
+SPAN_ARMS = (A3, A4, A4_NOBT, A4_NODIV, Z3, Z4, Z4_NODIV)  # arms that need the extracted idiom span
 
 DEFAULTS = {
     "id": "c1", "cycle": "C1", "seed": 42, "split": "train", "langs": LANGS13, "n_per_lang": 50,
@@ -17,6 +22,9 @@ DEFAULTS = {
     "rerank": {"sim_floor": 0.70, "bt_floor": 0.0, "w_sim": 0.5, "w_bt": 0.3, "w_div": 0.2},
     "steering": {"enabled": False, "layer_frac": 0.5, "alphas": [0.1, 0.25, 0.5, 1.0],
                  "pairs_per_lang": 6, "warn_alpha": 0.5, "degeneration_pp": 10},
+    "bt": {"enabled": True},  # back-translation verifier (C1b: off, AUC 0.56 in C1)
+    "shard_by": "model",  # "lang": the two GPU processes split the languages (one generator per process)
+    "shot_filter": {"clean_only": False},  # C1b a2b: keep only shots whose reference removes the idiom
     "embedder": "sentence-transformers/LaBSE",
     "lid": ["lid218", "glotlid"],
     "calib": {"enabled": True, "n_per_lang": 20},

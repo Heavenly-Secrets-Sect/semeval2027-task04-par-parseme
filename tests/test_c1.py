@@ -156,8 +156,8 @@ class Config(unittest.TestCase):
     def test_load_configs(self):
         root = Path(__file__).resolve().parents[1] / "configs"
         c = config.load(root / "c1_fewshot_ban_rerank.json")
-        self.assertEqual(len(c["models"]), 3); self.assertEqual(len(c["langs"]), 13)
-        self.assertEqual(c["n_per_lang"], 50); self.assertEqual(c["n_candidates"], 8)
+        self.assertEqual(len(c["models"]), 1); self.assertEqual(len(c["langs"]), 13)  # v4: one generator
+        self.assertEqual(c["n_per_lang"], 25); self.assertEqual(c["n_candidates"], 4)
         self.assertFalse(c["steering"]["enabled"])
         self.assertFalse(any(config.is_steer(a) for a in c["arms"]))
         s = config.load(root / "c1_smoke.json")

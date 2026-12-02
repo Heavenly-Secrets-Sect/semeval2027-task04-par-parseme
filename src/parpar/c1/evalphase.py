@@ -47,19 +47,22 @@ def score_phase(cfg, out):
     rows = []
     for md, arm, lang in _gens(out):
         d = md / arm / lang
+        if (d / "score_row.json").exists() and (d / "persent.json").exists():  # resume: scored in an earlier pass
+            rows.append(data.read_json(d / "score_row.json"))
+            continue
         meta = data.read_json(d / "meta.json")
         items, _ = common.sample_items(cfg, lang)
         preds = [x["prediction"] for x in data.read_json(d / "test.system.json")]
         gold_sub = Path(tempfile.gettempdir()) / f"c1_gold_{md.name}_{arm}_{lang}.json"  # task data stays out of the zip
         data.write_json(gold_sub, items)
         ja = lang == "JA"
-        off = metrics.evaluate(gold_sub, d / "test.system.json", ja)
+        off = metrics.evaluate(gold_sub, d / "test.system.json", ja, per_sentence=True)
         gate = gate_flags(items, preds, ja)
         srcs = [it["raw_text"] for it in items]
         sims = emb.cos(srcs, preds)
         row = {"model": md.name, "arm": arm, "lang": lang, "n": off["n"], "gated_bertscore": off["bertscore"],
                "gate_pass": sum(gate) / len(gate), "entropy": off["entropy"], "variety": off["variety"],
-               "balance": off["balance"], "copy_rate": sum(p.strip() == s.strip() for p, s in zip(preds, srcs)) / len(preds),
+               "balance": off["balance"], "richness": off["variety"], "evenness": off["balance"], "copy_rate": sum(p.strip() == s.strip() for p, s in zip(preds, srcs)) / len(preds),
                "garbage_rate": sum(stats.garbage(p, s) for p, s in zip(preds, srcs)) / len(preds),
                "sim_to_src": _mean(sims), "elapsed_s": meta["elapsed_s"],
                "gold_sha": "h" + hashlib.sha256(gold_sub.read_bytes()).hexdigest()[:10]}
@@ -81,7 +84,9 @@ def score_phase(cfg, out):
         if per and "fallback" in per[0]:
             row["fallback_rate"] = sum(p["fallback"] for p in per) / len(per)
             row["n_pass_mean"] = _mean([p["n_pass"] for p in per])
-        data.write_json(d / "persent.json", {"gate": gate, "sim": sims})
+        data.write_json(d / "persent.json", {"gate": gate, "sim": sims, "bert": off["per_sentence"],
+                                             "sids": [it["source_sent_id"] for it in items]})
+        data.write_json(d / "score_row.json", row)
         rows.append(row)
         print(f"[score] {md.name} {arm} {lang} bert={row['gated_bertscore']:.1f} gate={row['gate_pass']:.2f}", flush=True)
     _write_csv(out / "metrics_core.csv", rows)
@@ -94,6 +99,8 @@ def verifier_calibration(cfg, out, emb):
     if not f.exists():
         return
     rows = data.read_json(f)
+    if not rows or "bt_src" not in rows[0]:  # back-translation verifier off (C1b)
+        return
     ver = emb.cos([r["bt_src"] for r in rows], [r["bt_text"] for r in rows])
     lab = emb.cos([r["src"] for r in rows], [r["text"] for r in rows])
     res = []
@@ -124,8 +131,18 @@ def family_of(model_dir_name, cfg):
 def judge_items(chat, lang_items):
     """lang_items: list of (lang, src, pred, span) -> list of (I, S, G) expectations."""
     convs = [prompts.judge_conv(l, s, p, sp, dim) for l, s, p, sp in lang_items for dim in "ISG"]
-    ex = chat.digit_expectations(convs, bs=8)
+    ex = chat.digit_expectations(convs, bs=4)
     return [tuple(ex[3 * i:3 * i + 3]) for i in range(len(lang_items))]
+
+
+def judge_flags(chat, lang_items):
+    """lang_items: (lang, src, pred, span) -> list of (P(wrong language), P(idiom still present)) from the judge's
+    next-token probability of the digit 1 (uncalibrated, exploratory)."""
+    lg = chat.digit_expectations([prompts.judge_lang_conv(l, p) for l, s, p, sp in lang_items], bs=4,
+                                 choices=("0", "1"))
+    mw = chat.digit_expectations([prompts.judge_mwe_conv(l, s, p, sp) for l, s, p, sp in lang_items], bs=4,
+                                 choices=("0", "1"))
+    return [(1.0 - a, b) for a, b in zip(lg, mw)]
 
 
 def _first_choice(gname, cfg, bad):
@@ -175,12 +192,19 @@ def judge_phase(cfg, out, shard=(0, 1)):
         for g in [g for g in list(pending) if _first_choice(g, cfg, bad)[1] == jspec]:
             for md, arm, lang in pending.pop(g):
                 f = jdir / g / arm / f"{lang}.json"
-                if f.exists():
+                ff = jdir / g / arm / f"{lang}.flags.json"
+                if f.exists() and (ff.exists() or not cfg.get("judge_flags", False)):
+                    continue
+                if common.past_deadline("C1B_JUDGE_DEADLINE"):
+                    print(f"[judge] deadline reached before {g} {arm} {lang}; leaving the rest unjudged", flush=True)
                     continue
                 items, _ = common.sample_items(cfg, lang)
                 preds = [x["prediction"] for x in data.read_json(md / arm / lang / "test.system.json")]
-                data.write_json(f, judge_items(chat, [(lang, it["raw_text"], p, idiom.gold_span_text(it["text"], lang))
-                                                      for it, p in zip(items, preds)]))
+                li = [(lang, it["raw_text"], p, idiom.gold_span_text(it["text"], lang)) for it, p in zip(items, preds)]
+                if not f.exists():
+                    data.write_json(f, judge_items(chat, li))
+                if cfg.get("judge_flags", False):
+                    data.write_json(ff, judge_flags(chat, li))
                 print(f"[judge] {jspec['name']} {g} {arm} {lang}", flush=True)
         chat.unload()
 
@@ -229,6 +253,12 @@ def report_phase(cfg, out, log_runs=None):
         if sc:
             gate = data.read_json(out / r["model"] / r["arm"] / r["lang"] / "persent.json")["gate"]
             man = [stats.manual_score(*s) for s in sc]
+            fl = Path(out) / "judge" / jn / r["model"] / r["arm"] / f"{r['lang']}.flags.json"
+            if fl.exists():
+                fv = data.read_json(fl)
+                r.update(judge_wrong_lang=_mean([float(a > 0.5) for a, b in fv]),
+                         judge_mwe_present=_mean([float(b > 0.5) for a, b in fv]),
+                         judge_p_wrong_lang=_mean([a for a, b in fv]), judge_p_mwe_present=_mean([b for a, b in fv]))
             r.update(judge=jn, judge_I=_mean([s[0] for s in sc]), judge_S=_mean([s[1] for s in sc]),
                      judge_G=_mean([s[2] for s in sc]), judge_manual=_mean(man),
                      judge_manual_gated=_mean([m if g else 0.0 for m, g in zip(man, gate)]))

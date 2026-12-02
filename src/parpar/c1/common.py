@@ -53,6 +53,14 @@ def has_token():
     return bool(os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN"))
 
 
+def past_deadline(env):
+    """True if the epoch-seconds deadline in os.environ[env] has passed (unset or invalid: never)."""
+    try:
+        return time.time() > float(os.environ[env])
+    except (KeyError, ValueError):
+        return False
+
+
 class Timer:
     def __enter__(self):
         self.t = time.time()

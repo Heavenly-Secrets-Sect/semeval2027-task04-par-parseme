@@ -55,3 +55,12 @@ Why (interpretation, exploratory, no p-values):
 Caveats: n=25 sentences per language (n=325 per arm), one seed, one model, 4 sampled candidates instead of 8, automatic metric only (BERTScore plus gate) and a saturated judge, no native speakers, no reading of outputs for meaning drift yet. fastText lid218 was available (lid_backend lid218), but glotlid and fasttext-wheel failed to install in the earlier sessions, so the GlotLID column may be a fallback and should not be relied on. Per-language differences of a few points are not distinguishable from noise at n=25.
 Decision: continue -> next H: build ban + rerank on the zero-shot base, and repair the few-shot prompt, before spending more GPU on new models.
 Needs user: go for the next Kaggle session (a zero-shot-based ban+rerank arm; Qwen3-8B in its own session).
+
+## C1b · 2026-12-03 · release pending (stage `c1b_night`, 2 sessions) · Result: pending
+H: On Qwen2.5-7B-Instruct, a zero-shot prompt with a hard idiom ban and judge-free candidate rerank (z4) beats the C1 5-shot arm on macro gated MWE-BERTScore by more than the paired 95% CI, and a repaired few-shot prompt (a2b) closes part of the zero-shot/few-shot gap seen in C1 | kill if: z4_zs_rerank does not beat a2_fewshot by more than the paired CI (lower bound <= 0) -> keep the C1 arm and park prompt work (per session; session 2 has its own verdict)
+Run: stage `c1b_night`, 2 sessions on 2xT4, budget 10 h each. Session 1 = Qwen2.5-7B-Instruct 4-bit; session 2 = Qwen3-8B 4-bit, thinking off (fallbacks if its smoke gate fails: unsloth/Meta-Llama-3.1-8B-Instruct, NousResearch/Hermes-3-Llama-3.1-8B, availability unverified). Judge Mistral-7B-Instruct-v0.3. 13 languages x 25 sentences per seed, seeds 42/123/2024 (42 = the C1 sample), 4 sampled candidates (+ greedy), back-translation off. Arms: a1_zeroshot, a2_fewshot (control), a2b_fewshot_fixed, z3_zs_ban, z4_zs_rerank, z4_nodiv. Steering not run. Each session: smoke gate (real generator and judge, FR/KA, 3 sentences, every arm) then per seed generate (languages split over the 2 GPUs) -> score -> judge -> report -> summary -> rolling zip. Planned GPU-h (unmeasured for the new arms; C1 took 2.9 h for 4 arms + ablations, one seed): about 5-7 h per session, about 12 total (session hours on 2xT4).
+Result: pending
+Why: pending
+Decision: pending
+Needs user: release go; note the task has no training (prompt-only), which does not meet the usual preference for training-based work, but the round is prepared as asked.
+
