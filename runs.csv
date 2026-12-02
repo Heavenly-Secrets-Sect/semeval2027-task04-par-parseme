@@ -5,3 +5,9 @@ C0-copy-JA-n10,2026-11-28,cfbb566,C0,copy,42,train-sample,,gated_bertscore,0.00,
 C0-Qwen2.5-1.5B-Instruct-FR-n10,2026-11-28,cfbb566,C0,Qwen2.5-1.5B-Instruct,42,train-sample,,gated_bertscore,71.89,0,n=10 gate0=2 entropy=3.835 variety=47,4466423d72
 C0-Qwen2.5-1.5B-Instruct-PL-n10,2026-11-28,cfbb566,C0,Qwen2.5-1.5B-Instruct,42,train-sample,,gated_bertscore,61.32,0,n=10 gate0=2 entropy=4.142 variety=67,75ecaa14a5
 C0-Qwen2.5-1.5B-Instruct-JA-n10,2026-11-28,cfbb566,C0,Qwen2.5-1.5B-Instruct,42,train-sample,,gated_bertscore,30.78,0,n=10 gate0=6 entropy=2.303 variety=10,8d6cb6755d
+C1-qwen2.5-7b-a1_zeroshot-macro,2026-12-02,fd7fd41,C1,qwen2.5-7b/a1_zeroshot,42,train-sample,,gated_bertscore_macro,59.19,0.10,n=325 gate_pass=0.692 wrong_lang=0.018 garbage=0.006 entropy=4.641 judge_manual=96.9,
+C1-qwen2.5-7b-a2_fewshot-macro,2026-12-02,fd7fd41,C1,qwen2.5-7b/a2_fewshot,42,train-sample,,gated_bertscore_macro,45.31,0.21,n=325 gate_pass=0.514 wrong_lang=0.009 garbage=0.003 entropy=4.295 judge_manual=95.8,
+C1-qwen2.5-7b-a3_ban-macro,2026-12-02,fd7fd41,C1,qwen2.5-7b/a3_ban,42,train-sample,,gated_bertscore_macro,56.42,0.23,n=325 gate_pass=0.649 wrong_lang=0.015 garbage=0.009 entropy=4.366 judge_manual=95.6,
+C1-qwen2.5-7b-a4_nobt-macro,2026-12-02,fd7fd41,C1,qwen2.5-7b/a4_nobt,42,train-sample,,gated_bertscore_macro,57.09,0.00,n=325 gate_pass=0.646 wrong_lang=0.003 garbage=0.006 entropy=4.349 judge_manual=95.7,
+C1-qwen2.5-7b-a4_nodiv-macro,2026-12-02,fd7fd41,C1,qwen2.5-7b/a4_nodiv,42,train-sample,,gated_bertscore_macro,57.26,0.00,n=325 gate_pass=0.649 wrong_lang=0.003 garbage=0.003 entropy=4.344 judge_manual=95.8,
+C1-qwen2.5-7b-a4_rerank-macro,2026-12-02,fd7fd41,C1,qwen2.5-7b/a4_rerank,42,train-sample,,gated_bertscore_macro,57.21,0.99,n=325 gate_pass=0.649 wrong_lang=0.003 garbage=0.003 entropy=4.371 judge_manual=95.8,
