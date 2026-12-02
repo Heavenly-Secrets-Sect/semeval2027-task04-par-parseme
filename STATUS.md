@@ -10,13 +10,24 @@ Last updated: 2026-12-02. Update this file at the end of every working session. 
 - Dates: Blind test (test.blind.json) in the GitLab repo in early January 2027; evaluation 10-31 Jan (31 Jan primary, 22 Jan possible for manual evaluation); workshop 18-19 Aug 2027. Codabench link not yet published ("in a few weeks").
 
 ## Current state
-- Phase: Khởi động (C0 done; C1 stage implemented and smoke-tested locally, not run on Kaggle)
+- Phase: Khởi động (C0 and C1 done; C1 result card in cycles.md)
 - C0 done: loader, validator, organizers' metrics wired, small-LLM generation on Mac. fp16 on MPS gave garbage that still scored 47 (BERTScore does not penalise it): fp32 + eager attention is required. 1,601 train sentences on disk vs 1,742 on the page.
-- Numbers: Gated BERTScore on 10 train sentences per language (one run, not a dev estimate): Qwen2.5-1.5B-Instruct FR 71.9, PL 61.3, JA 30.8 (mean 54.7); copy baseline 0.
+- C1 done (release c1-bakeoff-004, session v3, 10,569 s on 2xT4): one generator Qwen2.5-7B-Instruct 4-bit, judge Mistral-7B-Instruct-v0.3, 13 languages x 25 train sentences (seed 42), 4 sampled candidates, steering not run. Kill criteria: wrong-language on KA/HE/FA 0.004 -> keep model; judge AUC 0.875 -> keep judge; back-translation verifier AUC 0.564 (kept by the rule but weak; a4_nobt shows no gain); steering off.
+- Exploratory reading (n=25 per language, one seed, one model, automatic metric only): zero-shot is best; the 5-shot arm is worse than zero-shot, probably because the few-shot prompt makes the model keep the idiom more (indirect evidence: highest copy rate and similarity to source; outputs not yet read); the ban recovers +11 points over its 5-shot base and fixes Georgian; rerank adds only +0.8 over ban. HE is weakest in every arm. Judge manual scores are saturated (~96) and not discriminative.
+
+## Numbers
+- C0: gated BERTScore on 10 train sentences per language: Qwen2.5-1.5B-Instruct FR 71.9, PL 61.3, JA 30.8 (mean 54.7); copy baseline 0.
+- C1 macro over 13 languages, gated MWE-BERTScore (gate pass rate): a1_zeroshot 59.19 (0.69); a2_fewshot 45.31 (0.51); a3_ban 56.42 (0.65); a4_rerank 57.21 (0.65); a4_nobt 57.09; a4_nodiv 57.26. Per-language table in cycles.md; raw files in metrics.csv and runs.csv (C1 rows).
 
 ## Next step
-- C1 (stage `c1_fewshot_ban_rerank`, ~3-4 GPU-h on 2xT4) is ready and needs the user's go: publish a release after changing kaggle-run.yml to `run: "STAGE=c1_fewshot_ban_rerank bash run_kaggle.sh {session}"` and `budget_hours: 5` (still `STAGE=smoke` now). Then download the zip into `runs_inbox/`, merge `runs_rows.csv` into runs.csv, fill the C1 card from `metrics.csv` and `decisions.json`.
-- Local check: `ALLOW_NO_GPU=1 SKIP_PIP=1 PYTHON=.venv/bin/python STAGE=c1_smoke bash run_kaggle.sh 1`; unit tests: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests` (25 pass).
+Candidates, in this order, each needs the user's go before any Kaggle session:
+- (a) A zero-shot-based ban + rerank arm (the current ban and rerank arms are built on the 5-shot base, which underperforms).
+- (b) Inspect and fix the few-shot prompt: show only creative paraphrases, add an explicit instruction not to reuse the idiom's words.
+- (c) Qwen3-8B in its own session (one generator per session).
+- (d) Read a sample of outputs per language (FR, PT, PL, RO at least) to check meaning drift and whether a2 keeps the idiom; no native speakers available.
+- (e) Keep the steering arm off until the ban base is understood.
+- Variant budget: C1 spent fewer than the 6 planned (one model, no steering); recount before the next run.
+- Unit tests: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests` (25 pass).
 
 ## Open questions and unverified items
 - Native-speaker evaluation source (none; LLM judge from another family is only trusted at calibration AUC >= 0.85); submission limit; guideline PDFs and data wiki not fully read.
@@ -26,5 +37,6 @@ Last updated: 2026-12-02. Update this file at the end of every working session. 
 ## Kaggle runs (2026-12-02; see ../KAGGLE-RUNBOOK.md)
 - c1-smoke-001: done (pipeline works on 2xT4; numbers meaningless, tiny models).
 - c1-bakeoff-001 failed after 53 min (exit 4) and -002 failed: CUDA OOM with gemma-3-12b (262k vocabulary) in the ban/rerank arms. Gemma was removed from the model and judge lists.
-- c1-bakeoff-003 running: qwen2.5-7b and qwen3-8b, judges Mistral-7B then Qwen2.5-7B, 13 languages x 50 sentences. Next: download the zip with fetch-results.mjs, read decisions.json (kill criteria) and metrics.csv, then update this file and cycles.md.
-- fasttext-wheel does not build on Kaggle: wrong-language detection falls back to script checks (cannot separate Latin-script languages).
+- c1-bakeoff-003 ran out of memory holding two 4-bit models on one T4; v4 changed to one generator per session, 25 sentences x 4 candidates.
+- c1-bakeoff-004 (session v3): done, Qwen2.5-7B only; results merged into runs.csv and cycles.md.
+- fasttext-wheel and glotlid failed to install on Kaggle; in c1-bakeoff-004 lid218 (fastText) was still available (decisions.json lid_backend: lid218), but the GlotLID column may be a fallback.
