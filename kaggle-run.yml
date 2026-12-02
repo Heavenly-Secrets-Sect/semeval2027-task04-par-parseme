@@ -5,4 +5,4 @@ accelerator: gpu       # 2 x Tesla T4
 internet: true         # needed to clone the repo, pip and download models/datasets
 budget_hours: 5        # c1_fewshot_ban_rerank (~3-5 GPU-h); resume-safe
 setup: ""
-run: "C1_SET='{\"n_per_lang\":10}' STAGE=c1_fewshot_ban_rerank bash run_kaggle.sh {session}"
+run: "STAGE=c1_fewshot_ban_rerank bash run_kaggle.sh {session}"
