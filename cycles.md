@@ -19,11 +19,39 @@ Why: JA drifts to Chinese on some outputs; PL/FR sometimes change meaning (e.g. 
 Decision: continue -> next H: few-shot prompting plus a larger open model on a Kaggle T4 (see report), 50 sentences per language, 3 seeds of the sample.
 Needs user: none
 
-## C1 · planned 2026-12-02 · release none yet (needs the user's go; kaggle-run.yml stays STAGE=smoke)
-H: On 13 languages, 5-shot prompting from train (arm 2), a hard logit ban on the idiom's first subwords (arm 3) and generate-8 + rerank (arm 4) each raise the gate pass rate and the calibrated-judge manual score over prompted zero-shot (arm 1), without raising wrong-language or garbage rates | kill if: steering dropped when the hard ban passes the gate at least as often; verifier dropped if judge AUC < 0.85; a model dropped if KA/HE/FA wrong-language > 20%
-Run: stage `c1_fewshot_ban_rerank`, config `configs/c1_fewshot_ban_rerank.json`; 3 open-weight ungated models in 4-bit (Qwen2.5-7B-Instruct, unsloth mirror of Gemma-3-12B-it, Qwen3-8B), 13 languages x 50 train sentences (seed 42), arms a1_zeroshot, a2_fewshot, a3_ban, a4_rerank (+ ablations a4_nobt, a4_nodiv); steering (a5_steer_a<alpha>) off by default, `C1_SET='{"steering":{"enabled":true}}'`; judge from another family (Gemma-3 mirror, else Mistral-7B-v0.3, else Qwen2.5-7B); 1 sample of the train data, single seed; GPU-h estimate 3-4 on 2xT4 (ledger: 0 spent)
-Result: not run. Local smoke only (Qwen2.5-0.5B, 2 languages x 4 sentences, SmolLM2-360M judge): pipeline, validator, scoring, judge, calibration and report run end to end; numbers meaningless.
-Why: -
-Decision: pending the user's go -> next H: after C1, keep the best arm per model, then consider LoRA on train paraphrases (grouped CV) or a two-stage gloss-then-paraphrase.
-Needs user: approval to publish a release for the C1 run and change kaggle-run.yml to `run: "STAGE=c1_fewshot_ban_rerank bash run_kaggle.sh {session}"` with `budget_hours: 5`.
-
+## C1 · 2026-12-02 · release c1-bakeoff-004 (session v3, 10,569 s on 2xT4) · RESULT
+H: On 13 languages, 5-shot prompting (arm 2), a hard logit ban on the idiom's first subwords (arm 3) and sampled candidates + rerank (arm 4) each raise the gate pass rate and the judge manual score over prompted zero-shot (arm 1), without raising wrong-language or garbage rates | kill if: steering dropped when the hard ban passes the gate at least as often; verifier dropped if judge AUC < 0.85; a model dropped if KA/HE/FA wrong-language > 20%
+Run: stage `c1_fewshot_ban_rerank`; ONE generator, Qwen2.5-7B-Instruct 4-bit (Gemma-3 removed after OOM; Qwen3-8B not run in this session); judge Mistral-7B-Instruct-v0.3; 13 languages x 25 train sentences (seed 42, n=325 per arm), 4 sampled candidates per sentence in arm 4 (protocol said 8), single seed, steering arm NOT run (disabled by default). Commit fd7fd41. GPU time 10,569 s (about 2.9 h of session time).
+Result (macro over 13 languages, gated MWE-BERTScore; gate pass rate; source: metrics.csv, runs.csv):
+- a1_zeroshot 59.19; gate 0.69
+- a2_fewshot 45.31; gate 0.51
+- a3_ban 56.42; gate 0.65
+- a4_rerank 57.21; gate 0.65
+- a4_nobt (rerank without back-translation) 57.09; a4_nodiv (without diversity term) 57.26 (gate 0.65 for both; same candidate pool as a4_rerank)
+Per language gated BERTScore a1 / a2 / a3 / a4:
+| Lang | a1 zero-shot | a2 5-shot | a3 ban | a4 rerank |
+|---|---|---|---|---|
+| EL | 71.2 | 57.6 | 72.9 | 70.7 |
+| FA | 54.5 | 41.5 | 59.9 | 57.8 |
+| FR | 58.2 | 33.3 | 42.2 | 40.2 |
+| HE | 42.9 | 27.5 | 27.6 | 28.5 |
+| JA | 66.8 | 37.9 | 57.1 | 58.5 |
+| KA | 36.8 | 37.8 | 72.5 | 71.6 |
+| LV | 59.3 | 60.2 | 55.0 | 65.2 |
+| PL | 63.9 | 61.6 | 59.5 | 60.7 |
+| PT | 36.5 | 26.4 | 39.4 | 42.4 |
+| RO | 60.1 | 28.7 | 43.9 | 43.7 |
+| SL | 68.2 | 53.5 | 71.4 | 67.9 |
+| SV | 75.0 | 58.5 | 67.1 | 67.8 |
+| UK | 76.0 | 64.7 | 65.0 | 68.8 |
+Mandatory side metrics (macro, from metrics.csv): wrong-language (lid218) a1 0.018, a2 0.009, a3 0.015, a4 0.003; garbage 0.006 / 0.003 / 0.009 / 0.003; copy rate 0.003 / 0.022 / 0.000 / 0.000; similarity to source 0.88 / 0.93 / 0.88 / 0.91. Judge manual score is saturated (about 96 for every arm: 96.9 / 95.8 / 95.6 / 95.8), so it does not discriminate and is NOT used for selection.
+Kill criteria outcome (decisions.json): (1) wrong-language on KA/HE/FA = 0.004 for Qwen2.5-7B (source text 0.000, lid_backend lid218) -> keep the model. (2) Judge (Mistral-7B) calibration AUC 0.875 (min 0.85) -> keep the judge. (3) Back-translation verifier AUC 0.564: the rule only checks the judge's AUC, so the verifier is "kept", but an AUC of 0.56 is barely above chance and the verifier should be treated as weak; the ablation a4_nobt (57.09 vs 57.21) shows it adds nothing measurable. (4) Steering was not run, so its kill rule (drop if the ban passes at least as often) was not evaluated; it stays off.
+Why (interpretation, exploratory, no p-values):
+- Zero-shot is best on the automatic metric (59.19) and has the highest gate pass rate (0.69).
+- The 5-shot arm is worse than zero-shot (45.31, gate 0.51 vs 0.69). A probable cause is that the few-shot prompt makes the model keep the idiom (or stay closer to the source) more often: a2 has the highest copy rate (0.022) and similarity to source (0.93). This is indirect; the outputs have NOT yet been read to confirm it.
+- The hard ban lifts its 5-shot base by +11.1 points (45.31 -> 56.42) and is hugely helpful on Georgian (36.8 / 37.8 -> 72.5), but it is still below zero-shot overall and is worse than zero-shot on FR, RO and JA.
+- Rerank adds only +0.8 over the ban (57.21 vs 56.42); the ablations differ by 0.1-0.2, within noise. Ban and rerank are built on the 5-shot base that underperforms.
+- Wrong-language is not a problem for this model (0.4 % on KA/HE/FA); garbage is at most 0.9 %. HE is the weakest language in every arm (27.5-42.9).
+Caveats: n=25 sentences per language (n=325 per arm), one seed, one model, 4 sampled candidates instead of 8, automatic metric only (BERTScore plus gate) and a saturated judge, no native speakers, no reading of outputs for meaning drift yet. fastText lid218 was available (lid_backend lid218), but glotlid and fasttext-wheel failed to install in the earlier sessions, so the GlotLID column may be a fallback and should not be relied on. Per-language differences of a few points are not distinguishable from noise at n=25.
+Decision: continue -> next H: build ban + rerank on the zero-shot base, and repair the few-shot prompt, before spending more GPU on new models.
+Needs user: go for the next Kaggle session (a zero-shot-based ban+rerank arm; Qwen3-8B in its own session).
