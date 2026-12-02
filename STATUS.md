@@ -22,3 +22,9 @@ Last updated: 2026-12-02. Update this file at the end of every working session. 
 - Native-speaker evaluation source (none; LLM judge from another family is only trusted at calibration AUC >= 0.85); submission limit; guideline PDFs and data wiki not fully read.
 - Gemma-3 in fp16 on T4 may overflow (Google recommends bf16): the start-up probe skips the model if logits are not finite. Official google/gemma-3-* and Aya-Expanse are gated on Hugging Face (no token on Kaggle): C1 uses the ungated unsloth Gemma-3-12B mirror (Gemma terms still apply) and does not use Aya.
 - fastText lid218 is CC-BY-NC and GlotLID licence is `other`: used only to measure, not to train.
+
+## Kaggle runs (2026-12-02; see ../KAGGLE-RUNBOOK.md)
+- c1-smoke-001: done (pipeline works on 2xT4; numbers meaningless, tiny models).
+- c1-bakeoff-001 failed after 53 min (exit 4) and -002 failed: CUDA OOM with gemma-3-12b (262k vocabulary) in the ban/rerank arms. Gemma was removed from the model and judge lists.
+- c1-bakeoff-003 running: qwen2.5-7b and qwen3-8b, judges Mistral-7B then Qwen2.5-7B, 13 languages x 50 sentences. Next: download the zip with fetch-results.mjs, read decisions.json (kill criteria) and metrics.csv, then update this file and cycles.md.
+- fasttext-wheel does not build on Kaggle: wrong-language detection falls back to script checks (cannot separate Latin-script languages).
