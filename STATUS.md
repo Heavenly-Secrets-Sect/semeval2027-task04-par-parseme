@@ -10,7 +10,7 @@ Last updated: 2026-12-03. Update this file at the end of every working session. 
 - Dates: Blind test (test.blind.json) in the GitLab repo in early January 2027; evaluation 10-31 Jan (31 Jan primary, 22 Jan possible for manual evaluation); workshop 18-19 Aug 2027. Codabench link not yet published ("in a few weeks").
 
 ## Current state
-- Phase: Khởi động (C0, C1 and C1b done; C1c prepared, awaiting release)
+- Phase: Khởi động -> submission prep (C0, C1, C1b, C1c done; C1c kill rule fired, prompt work parked)
 - C0 done: loader, validator, organizers' metrics wired, small-LLM generation on Mac. fp16 on MPS gave garbage that still scored 47 (BERTScore does not penalise it): fp32 + eager attention is required. 1,601 train sentences on disk vs 1,742 on the page.
 - C1 done (release c1-bakeoff-004, session v3, 10,569 s on 2xT4): one generator Qwen2.5-7B-Instruct 4-bit, judge Mistral-7B-Instruct-v0.3, 13 languages x 25 train sentences (seed 42), 4 sampled candidates, steering not run. Kill criteria: wrong-language on KA/HE/FA 0.004 -> keep model; judge AUC 0.875 -> keep judge; back-translation verifier AUC 0.564 (kept by the rule but weak; a4_nobt shows no gain); steering off.
 - Exploratory reading (n=25 per language, one seed, one model, automatic metric only): zero-shot is best; the 5-shot arm is worse than zero-shot, probably because the few-shot prompt makes the model keep the idiom more (indirect evidence: highest copy rate and similarity to source; outputs not yet read); the ban recovers +11 points over its 5-shot base and fixes Georgian; rerank adds only +0.8 over ban. HE is weakest in every arm. Judge manual scores are saturated (~96) and not discriminative.
@@ -21,12 +21,13 @@ Last updated: 2026-12-03. Update this file at the end of every working session. 
 
 - C1b done (release c1b-night-001, commit 438e69b; s1 Qwen2.5-7B 5.1 h, s2 Qwen3-8B 4.0 h; both exit 0): kill criterion not triggered in either session. Qwen2.5 macro gated BERTScore (3 seeds): a1 59.32, a2 43.91, a2b 46.81, z3 60.56, z4_nodiv 60.50, z4 60.69. z4 - a2 +17.66 (CI 14.44..20.81); z4 - a1 +1.41 (-1.68..4.39), z3 - a1 +0.87 (-2.21..3.64), z4 - z4_nodiv +0.17 (-0.56..0.92): the gain is "no 5-shot", rerank and diversity add nothing measurable. Qwen3-8B (loaded fine; 2 seeds only, seed 2024 hit CUDA OOM in the generate shard but the session still exited 0): a1 39.84 (copies source 11.8%), z4 55.22, z4 - a2 +10.35 (6.52..14.19); below Qwen2.5, not promoted. HE is weakest everywhere (z4 35 / 20), KA is fixed by the ban (44 -> 71). fasttext-wheel failed again: wrong-language is a script check only (lower bound for Latin-script languages). CI resamples sentences, not seeds. Details: cycles.md C1b.
 
+- C1c done (release c1c-night-001, commit d9353bd; s1 0.98 h, s2 0.84 h wall; both exit 0, all 3 seeds complete, no OOM, lingua+langid in use): KILL. z3 control reproduces 60.56 (weak HE/RO/FR 46.97). No arm beats it: h1_hint_local 59.07 (weak -6.46, CI excludes 0, worse), h2 59.45, c2_n4 59.90, c1_n8 59.60, c3_n8_simfilter 60.16, f1_zs_simfilter 60.39 (-0.17 [-1.21, 0.87]). HE drops in every arm. Meaning filter (e5-base, tau 0.91-0.95 from train) halves drift (mp_below_tau 0.236 -> 0.137) at no measurable proxy cost. Details: cycles.md C1c.
+
 ## Next step
-- C1b result is ingested. Decision: continue with zero-shot + hard ban (z3) as the base; park rerank and the diversity term; Qwen2.5-7B stays the generator; Qwen3-8B not promoted.
-- C1c is PREPARED, NOT RELEASED (stage `c1c_night`, 2 sessions, est. 4 h each, unmeasured; card in cycles.md, protocol in PROTOCOL.md). Session 1: control z3 + language-specific prompts (h1, h2) + more candidates (c2 n4, c1_n8, c3 filter) on HE/RO/FR; session 2: control z3 + meaning-preservation filter f1 on 13 languages. Seed-level paired CIs, incomplete seeds flagged. Kill rule: no arm beats z3 on macro13 AND weak mean by more than the paired CI over seeds -> park prompt work and write z3 on Qwen2.5-7B as the candidate.
-- Fixed for this round: a seed lost to CUDA OOM no longer ends in exit 0 (retry with smaller batches, then exit 6); pure-python language ID (lingua, then langid, then script; backend logged).
-- After the result: read a sample of outputs (HE, RO, FR) for meaning drift; if a candidate is promoted run 5 seeds (42/123/2024/7/99); if the kill rule fires, stop prompt work.
-- Unit tests: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests` (67 pass; pure Python, no downloads).
+- C1c ingested; kill rule fired -> prompt work parked, no further GPU cycles planned on this task (no training component; remaining gains are not visible to the automatic proxy).
+- Candidate: z3_zs_ban on Qwen2.5-7B-Instruct 4-bit. User decision: freeze z3 alone, or z3 + f1 meaning filter (equal on proxy, less drift; decide by reading ~30 paired HE/RO/FR outputs, no GPU).
+- Submission pipeline: script that reads test.blind.json (GitLab, early January 2027), runs the frozen config in one Kaggle session (13 languages + EN/IT test-only languages, ~100 sentences each), validates the output format with the organizers' validator, zips for Codabench (link not yet published); system description draft.
+- Unit tests: `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests` (pure Python, no downloads).
 
 ## Open questions and unverified items
 - Native-speaker evaluation source (none; LLM judge from another family is only trusted at calibration AUC >= 0.85); submission limit; guideline PDFs and data wiki not fully read.
