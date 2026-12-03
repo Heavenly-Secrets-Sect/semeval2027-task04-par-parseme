@@ -8,3 +8,11 @@ c1b-night-001,438e69b,c1b,1,1,1,c1b_night,KIETNT,done,0,5.13,2026-12-02T17:50Z,2
 c1b-night-001,438e69b,c1b,1,2,1,c1b_night,BIN4,done,0,4.04,2026-12-02T17:50Z,2026-12-02T21:55Z,"KILL,OOM,TRACEBACK",c1b_night_s2.zip,launched via workflow_dispatch (bot saw no release)
 c1c-night-001,d9353bd,c1c,1,1,1,c1c_night,BIN1,done,0,0.98,2026-12-03T03:38Z,2026-12-03T04:50Z,KILL,c1c_night_s1.zip,
 c1c-night-001,d9353bd,c1c,1,2,1,c1c_night,ZERNEAS,done,0,0.84,2026-12-03T03:38Z,2026-12-03T05:00Z,KILL,c1c_night_s2.zip,
+c2-r1,98ca4de,c2,1,1,,,,pending,,,,,,,
+c2-r1,98ca4de,c2,1,2,,,,pending,,,,,,,
+c2-r1,98ca4de,c2,1,3,,,,pending,,,,,,,
+c2-r1,98ca4de,c2,1,4,,,,pending,,,,,,,
+c2-r1,98ca4de,c2,1,5,,,,pending,,,,,,,
+c2-r1,98ca4de,c2,1,6,,,,pending,,,,,,,
+c2-r1,98ca4de,c2,1,7,,,,pending,,,,,,,
+c2-r1,98ca4de,c2,1,8,,,,pending,,,,,,,
