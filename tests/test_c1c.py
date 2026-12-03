@@ -206,6 +206,17 @@ class Driver(unittest.TestCase):
             self.assertEqual(c[123]["status"], "incomplete"); self.assertEqual(c[123]["missing"], ["h1_hint_local/RO"])
             self.assertEqual(c[2024]["status"], "not_started")
 
+    def test_completeness_gen_stage_needs_only_generation_files(self):
+        # the retry loop must not re-run a seed just because scoring (persent.json) has not happened yet
+        cfg = config.load(CONF / "c1c_s1.json")
+        with tempfile.TemporaryDirectory() as t:
+            for arm, lang in driver.expected_cells(cfg):
+                d = Path(t) / "seed42" / driver.model_dir(cfg) / arm / lang
+                d.mkdir(parents=True)
+                (d / "test.system.json").write_text("[]"); (d / "meta.json").write_text("{}")
+            self.assertEqual(driver.completeness(t, cfg, [42], stage="gen")[42]["status"], "complete")
+            self.assertEqual(driver.completeness(t, cfg, [42])[42]["status"], "not_started")  # strict (scored) check unchanged
+
     def test_override_and_smoke_check(self):
         cfg = config.load(CONF / "c1c_s1.json", {"langs": ["FR", "HE"]})
         self.assertEqual(driver.override(cfg, 123, {"gen_batch": 4}), {"seed": 123, "shard_by": "lang", "gen_batch": 4})

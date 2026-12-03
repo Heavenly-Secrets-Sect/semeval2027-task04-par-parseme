@@ -185,6 +185,7 @@ case "$STAGE" in
     BUDGET_S=$($PY -c "import os;print(int(float(os.environ.get('BUDGET_HOURS','8'))*3600))")
     END=$((T0 + BUDGET_S - 600))
     export C1B_GEN_DEADLINE=$((END - 1800))            # stop starting new arms 30 min before the end (score and zip need it)
+    export C1_DEADLINE_MARK="$WORK/DEADLINE_HIT"      # gen.py touches it when the budget (not a failure) stopped generation
     NEW_SEED_BEFORE=$((END - 5400))                    # a seed needs about 1 h: do not start one with less than 1.5 h left
     SEEDS="${C1C_SEEDS:-42 123 2024}"
     get_data
@@ -244,7 +245,7 @@ case "$STAGE" in
       for attempt in 0 1 2; do
         echo "== seed $SEED attempt $((attempt + 1)) (batch overrides: ${RETRY_X[$attempt]})"
         gen_seed_once "$SEED" "${RETRY_X[$attempt]}" || echo "WARN seed $SEED attempt $((attempt + 1)): generation failed, resume-safe retry with smaller batches" >&2
-        if $PY -m parpar c1c check --config "$CFG" --root "$C1C" --seeds "$SEED"; then break; fi
+        if $PY -m parpar c1c check --stage gen --config "$CFG" --root "$C1C" --seeds "$SEED"; then break; fi
         if [ "$(date +%s)" -gt "$C1B_GEN_DEADLINE" ]; then echo "== deadline reached, no more retries for seed $SEED"; break; fi
       done
       SET0=$($PY -m parpar c1c override --config "$CFG" --seed "$SEED" --extra "$BASE_X")
@@ -261,7 +262,7 @@ case "$STAGE" in
       ls -l "$OUT"
       exit 0
     fi
-    if [ "$(date +%s)" -gt "$C1B_GEN_DEADLINE" ]; then
+    if [ -f "$WORK/DEADLINE_HIT" ]; then
       echo "!!!!!! INCOMPLETE SEEDS after the time budget stopped generation (listed above and in c1c_summary.md); exiting 0" >&2
       ls -l "$OUT"
       exit 0

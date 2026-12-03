@@ -1,5 +1,6 @@
 """Generation phase: extraction pass, arms 1-4 (+ steering ablation), calibration set. Resume-safe."""
 import json
+import os
 import time
 from pathlib import Path
 
@@ -307,6 +308,8 @@ def generate_phase(cfg, out, shard=(0, 1)):
                 if common.past_deadline("C1B_GEN_DEADLINE"):  # budget: stop starting new arms, the caller zips what exists
                     print(f"[gen] deadline reached before {name} {arm} {lang}; stopping generation", flush=True)
                     status[name]["stopped_at_deadline"] = f"{arm} {lang}"
+                    if os.environ.get("C1_DEADLINE_MARK"):  # lets the shell tell 'out of time' from 'failed'
+                        Path(os.environ["C1_DEADLINE_MARK"]).touch()
                     stop = True
                     break
                 with common.Timer() as t:

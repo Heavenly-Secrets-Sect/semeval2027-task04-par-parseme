@@ -76,6 +76,7 @@ class Chat:
 
     def _gen_batch(self, convs, bans, mnt, sample, n, temperature, top_p, seed):
         torch = self.torch
+        enc = gen = None
         try:
             enc = self._enc(convs)
             kw = dict(max_new_tokens=mnt, pad_token_id=self.tok.pad_token_id)
@@ -94,19 +95,23 @@ class Chat:
             k = n if sample else 1
             return [texts[j * k:(j + 1) * k] for j in range(len(convs))]
         except torch.cuda.OutOfMemoryError:
-            torch.cuda.empty_cache()
-            if len(convs) == 1:
-                if sample and n > 1:  # one sentence still too big: split the number of sampled candidates
-                    n1 = n // 2
-                    print(f"[llm] OOM with 1 sentence x {n} samples; retrying as {n1} + {n - n1}", flush=True)
-                    a = self._gen_batch(convs, bans, mnt, sample, n1, temperature, top_p, seed)
-                    b = self._gen_batch(convs, bans, mnt, sample, n - n1, temperature, top_p, seed + 7919)
-                    return [a[0] + b[0]]
+            if len(convs) == 1 and not (sample and n > 1):
                 raise  # nothing left to halve: fail loudly (the shell script retries the seed with smaller batches)
-            h = len(convs) // 2
-            print(f"[llm] OOM with batch {len(convs)}; halving", flush=True)
-            return (self._gen_batch(convs[:h], bans[:h] if bans else None, mnt, sample, n, temperature, top_p, seed)
-                    + self._gen_batch(convs[h:], bans[h:] if bans else None, mnt, sample, n, temperature, top_p, seed + h))
+        # Free memory and recurse OUTSIDE the except block: inside it the traceback still references enc/gen, so
+        # empty_cache would free nothing and every halved retry would OOM again.
+        enc = gen = None
+        gc.collect()
+        torch.cuda.empty_cache()
+        if len(convs) == 1:  # one sentence still too big: split the number of sampled candidates
+            n1 = n // 2
+            print(f"[llm] OOM with 1 sentence x {n} samples; retrying as {n1} + {n - n1}", flush=True)
+            a = self._gen_batch(convs, bans, mnt, sample, n1, temperature, top_p, seed)
+            b = self._gen_batch(convs, bans, mnt, sample, n - n1, temperature, top_p, seed + 7919)
+            return [a[0] + b[0]]
+        h = len(convs) // 2
+        print(f"[llm] OOM with batch {len(convs)}; halving", flush=True)
+        return (self._gen_batch(convs[:h], bans[:h] if bans else None, mnt, sample, n, temperature, top_p, seed)
+                + self._gen_batch(convs[h:], bans[h:] if bans else None, mnt, sample, n, temperature, top_p, seed + h))
 
     def digit_expectations(self, convs, bs=8, choices=("0", "1", "2", "3")):
         """Expected value of the answer digit from the next-token distribution restricted to `choices`."""

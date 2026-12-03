@@ -120,7 +120,7 @@ def summarize(root, cfg, seeds, reps=2000, control=CONTROL):
                 "weak_mean": {"diff": w_est, "lo": w_lo, "hi": w_hi, "n_seeds": n, "beats": beats(w_lo)},
                 "sentence_bootstrap_on_arm_languages": {"diff": bs[0], "lo": bs[1], "hi": bs[2], "n_sentences": bs[3],
                                                         "beats": paired.verdict(bs[1])},
-                "survives": beats(m_lo) and beats(w_lo)}
+                "survives": (beats(w_lo) if set(cov) != set(langs) else (beats(m_lo) and beats(w_lo)))}  # partial coverage dilutes macro13 by construction: judge on the weak mean only
             # per language
             for l in cov:
                 dl = [_lang_val(per, s, arm, l, control) - _lang_val(per, s, control, l, control) for s in arm_seeds]

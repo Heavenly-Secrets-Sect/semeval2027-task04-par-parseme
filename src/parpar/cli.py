@@ -129,7 +129,7 @@ def cmd_c1c(a):
         print("\n".join(probs) if probs else "SMOKE OK")
         return 1 if probs else 0
     elif a.action == "check":
-        comp = driver.completeness(a.root, cfg, seeds)
+        comp = driver.completeness(a.root, cfg, seeds, stage=a.stage)
         for sd, c in comp.items():
             print(f"seed {sd}: {c['status']} ({c['n_found']}/{c['n_expected']})"
                   + (f" missing {', '.join(c['missing'][:8])}" if c["missing"] else ""))
@@ -184,6 +184,7 @@ def main(argv=None):
     c3.add_argument("--out", default="outputs/c1c"); c3.add_argument("--root", default="outputs/c1c")
     c3.add_argument("--seed", type=int, default=42); c3.add_argument("--seeds", help="space-separated seeds")
     c3.add_argument("--reps", type=int, default=2000)
+    c3.add_argument("--stage", choices=["gen", "score"], default="score", help="check: gen = generation files only (retry loop), score = scored cells (final decision)")
     c3.set_defaults(f=cmd_c1c)
     a = p.parse_args(argv)
     return a.f(a)

@@ -22,7 +22,7 @@ def override(cfg, seed, extra=None):
     return ov
 
 
-def completeness(root, cfg, seeds):
+def completeness(root, cfg, seeds, stage="score"):
     """{seed: {"status": complete|incomplete|not_started, "missing": ["arm/lang", ...], "n_expected", "n_found"}}.
     A cell counts as found when its scored per-sentence file exists. 'not_started' = no cell at all (budget skip)."""
     root, res = Path(root), {}
@@ -33,7 +33,9 @@ def completeness(root, cfg, seeds):
         for arm, lang in cells:
             f = base / arm / lang / "persent.json"
             ok = False
-            if f.exists():
+            if stage == "gen":  # generation finished for this cell (scoring comes later): gate for the retry loop
+                ok = (base / arm / lang / "test.system.json").exists() and (base / arm / lang / "meta.json").exists()
+            elif f.exists():
                 try:
                     ok = "bert" in json.loads(f.read_text(encoding="utf-8"))
                 except ValueError:
