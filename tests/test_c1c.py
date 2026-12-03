@@ -36,8 +36,7 @@ class Configs(unittest.TestCase):
             self.assertIn(a, config.ZERO_SHOT_ARMS); self.assertIn(a, config.SPAN_ARMS)
 
     def test_yaml_and_script(self):
-        y = (CONF.parent / "kaggle-run.yml").read_text()
-        self.assertIn("STAGE=c1c_night bash run_kaggle.sh {session}", y)
+        y = (CONF.parent / "kaggle-run.yml").read_text()  # the manifest now runs C2; the c1c stage stays in the script
         self.assertIn("par-parseme-ci", y)
         sh = (CONF.parent / "run_kaggle.sh").read_text()
         self.assertIn("c1c_night)", sh); self.assertIn("tee -a", sh); self.assertIn("_FAILED.zip", sh)

@@ -2,22 +2,47 @@
 # One Kaggle session. Contract: resume-safe, exactly one zip in $CI_OUTPUT_DIR, non-zero exit on failure.
 # Launcher clones the repo into /kaggle/temp/repo; nothing is installed yet.
 set -euo pipefail
+# ---- harness (mandatory since Task 12 c2-r2): absolute session clock taken FIRST ----
+SESSION_T0="${SESSION_T0:-$(date +%s)}"; export SESSION_T0
+BUDGET_HOURS="${BUDGET_HOURS:-9}"; export BUDGET_HOURS         # the bot sets Kaggle's hard limit to budget + 0.5 h
+HARD_STOP=$(awk -v t="$SESSION_T0" -v b="$BUDGET_HOURS" 'BEGIN{printf "%d", t + (b - 1.25) * 3600}'); export HARD_STOP
 SESSION="${1:?session}"
 STAGE="${STAGE:-smoke}"
 OUT="${CI_OUTPUT_DIR:-/kaggle/working}"
 WORK="${CI_WORK_DIR:-/kaggle/temp/work}"
+REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$OUT" "$WORK"
 # keep everything the session prints, and on ANY failure leave a zip with it (the first bake-off died with exit 4 and no artifact)
 exec > >(tee -a "$WORK/session.log") 2>&1
-# c1b_night and c1c_night keep a rolling partial zip named like the final one; on failure it is replaced by the FAILED zip (one zip only)
-trap 'rc=$?; if [ $rc -ne 0 ]; then case "$STAGE" in c1b_night|c1c_night) rm -f "$OUT/${STAGE}_s${SESSION}.zip" ;; esac; if ! ls "$OUT"/*.zip >/dev/null 2>&1; then ( cd "$WORK" && zip -qr "$OUT/${STAGE}_s${SESSION}_FAILED.zip" . -x "sharedtask-data/*" "par-parseme/*" ) || true; fi; fi' EXIT
+echo "== session $SESSION stage $STAGE t0 $SESSION_T0 budget ${BUDGET_HOURS}h HARD_STOP in $(( HARD_STOP - $(date +%s) ))s"
+final_zip() {  # $1 = zip name: results/logs only (no data, weights, caches), written atomically
+  PYTHONPATH="$REPO_DIR/src" "${PYTHON:-python}" -m parpar.c2.harness zip "$WORK" "$OUT/$1" >/dev/null 2>&1 ||
+    ( cd "$WORK" && zip -qr "$OUT/.$1.tmp" . -x 'sharedtask-data/*' 'par-parseme/*' '*.safetensors' '*.bin' '*.pt' && mv -f "$OUT/.$1.tmp" "$OUT/$1" ) || true
+}
+finish() {
+  local rc=$?
+  trap - EXIT
+  case "$STAGE" in
+    c2|c2_smoke)  # final zip replaces the partial one: <stage>_s<k>.zip on success, <stage>_s<k>_FAILED.zip otherwise
+      if [ "$rc" -eq 0 ]; then final_zip "${STAGE}_s${SESSION}.zip"; else final_zip "${STAGE}_s${SESSION}_FAILED.zip"; fi
+      [ -n "$(ls "$OUT"/"${STAGE}_s${SESSION}"*.zip 2>/dev/null | grep -v _partial)" ] && rm -f "$OUT/${STAGE}_s${SESSION}_partial.zip"
+      ls -l "$OUT" || true ;;
+    *)  # older stages: c1b_night and c1c_night keep a rolling zip named like the final one; on failure it is replaced
+      if [ "$rc" -ne 0 ]; then
+        case "$STAGE" in c1b_night|c1c_night) rm -f "$OUT/${STAGE}_s${SESSION}.zip" ;; esac
+        if ! ls "$OUT"/*.zip >/dev/null 2>&1; then ( cd "$WORK" && zip -qr "$OUT/${STAGE}_s${SESSION}_FAILED.zip" . -x "sharedtask-data/*" "par-parseme/*" ) || true; fi
+      fi ;;
+  esac
+  exit "$rc"
+}
+trap finish EXIT
+trap 'echo "!!!!!! TERM/INT received by run_kaggle.sh: zipping what exists" >&2; exit 143' TERM INT
 
 # c1_smoke may run without a GPU only when ALLOW_NO_GPU=1 (local check on a tiny model); everything else needs one.
 if ! nvidia-smi -L 2>/dev/null | grep -q GPU; then
   if [ "$STAGE" = "c1_smoke" ] && [ "${ALLOW_NO_GPU:-0}" = "1" ]; then echo "no GPU (allowed for local c1_smoke)"; else echo "no GPU" >&2; exit 2; fi
 fi
 PY="${PYTHON:-python}"
-REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 export PARPAR_DATA="${PARPAR_DATA:-$WORK/par-parseme}"
 get_data() {  # task data is not in this repo: clone it into $PARPAR_DATA unless it is already there
   if [ ! -f "$PARPAR_DATA/tools/evaluate.py" ]; then
@@ -269,6 +294,38 @@ case "$STAGE" in
     fi
     echo "!!!!!! INCOMPLETE SEEDS (see the lines above and c1c_summary.md): failing loudly, the FAILED zip holds all partial results" >&2
     exit 6
+    ;;
+  c2|c2_smoke)
+    # C2 (see cycles.md C2, configs/c2_s<k>.json): idiom tagger + ban, oracle span, QLoRA-SFT, other generators.
+    # One Python driver runs the session's job list on the two T4s (smoke gates first, fail fast), never starts a job
+    # that would cross HARD_STOP = T0 + (BUDGET_HOURS - 1.25) h, rewrites $OUT/<stage>_s<k>_partial.zip after every job,
+    # and is itself wrapped in `timeout` (TERM at HARD_STOP + 30 min, KILL 5 min later). c2_smoke = smoke gates only.
+    # HF_TOKEN (if injected by the bot) is read once by the driver for gated downloads and never passed to a job.
+    CFG="configs/c2_s${SESSION}.json"
+    [ -f "$REPO_DIR/$CFG" ] || { echo "c2: no config $CFG" >&2; exit 3; }
+    get_data
+    if [ "${SKIP_PIP:-0}" != "1" ]; then
+      $PY -m pip install -q -U "transformers>=4.56" accelerate "bitsandbytes>=0.45" peft sentence-transformers \
+        huggingface_hub bert-score regex jsonschema spacy sudachipy sudachidict_core
+      $PY -m pip install -q lingua-language-detector || echo "lingua unavailable: trying langid" >&2
+      $PY -m pip install -q langid || echo "langid unavailable: language-ID may fall back to the script check" >&2
+      $PY -m pip install -q protobuf sentencepiece || echo "WARN protobuf/sentencepiece install failed (mDeBERTa tokenizer)" >&2
+      if grep -q gpt-oss "$REPO_DIR/$CFG"; then $PY -m pip install -q kernels || echo "WARN kernels for MXFP4 not installed: gpt-oss may not load (gate decides)" >&2; fi
+      $PY -m spacy download ja_core_news_sm
+    fi
+    cd "$REPO_DIR"
+    export PYTHONPATH=src
+    SMOKE=(); [ "$STAGE" = "c2_smoke" ] && SMOKE=(--smoke-only)
+    TL=$(( HARD_STOP - $(date +%s) + 1800 ))
+    [ "$TL" -gt 900 ] || { echo "c2: no time left after setup (${TL}s)" >&2; exit 4; }
+    echo "== c2 driver: timeout ${TL}s (HARD_STOP + 30 min), config $CFG"
+    rc=0
+    timeout --signal=TERM --kill-after=300 "$TL" $PY -m parpar c2 run --config "$CFG" --root "$WORK/c2" --work "$WORK" \
+      --partial "$OUT/${STAGE}_s${SESSION}_partial.zip" ${SMOKE[@]+"${SMOKE[@]}"} || rc=$?
+    unset HF_TOKEN HUGGING_FACE_HUB_TOKEN || true
+    [ "$rc" -eq 124 ] && echo "!!!!!! c2 driver hit the outer timeout (HARD_STOP + 30 min)" >&2
+    echo "== c2 driver exit $rc"
+    exit "$rc"
     ;;
   *)
     echo "unknown STAGE=$STAGE" >&2; exit 3 ;;

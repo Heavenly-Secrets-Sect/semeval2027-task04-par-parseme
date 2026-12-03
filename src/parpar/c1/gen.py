@@ -6,8 +6,9 @@ from pathlib import Path
 
 from .. import data
 from . import ban, common, config, hints, idiom, prompts, rerank, steer
-from .config import (A1, A2, A2B, A3, A4, A4_NOBT, A4_NODIV, C2, C3, C8, C_POOL_ARMS, F1, H1, H2, HINT_ARMS,
-                     RERANK_ARMS, SPAN_ARMS, Z3, Z4, Z4_NODIV, Z_RERANK_ARMS, ZERO_SHOT_ARMS)
+from .config import (A1, A2, A2B, A3, A4, A4_NOBT, A4_NODIV, BAN_GOLD, C2, C2_SIMPLE_ARMS, C3, C8, C_POOL_ARMS, F1, H1,
+                     H2, HINT_ARMS, HINT_BAN_ARMS, RERANK_ARMS, SFT_BAN, SPAN_ARMS, Z3, Z4, Z4_NODIV, Z_RERANK_ARMS,
+                     ZERO_SHOT_ARMS)
 from .embed import Embedder
 from .langid import LangID
 from .llm import Chat, clean
@@ -41,6 +42,27 @@ def span_info(cfg, lang, item, ext):
     return (p["idiom"] if p else ""), idiom.extracted_forms(p, lang, cfg["ban"])
 
 
+_SPAN_FILES = {}
+
+
+def _span_file(path):
+    if path not in _SPAN_FILES:
+        _SPAN_FILES[path] = data.read_json(path)
+    return _SPAN_FILES[path]
+
+
+def span_for(cfg, lang, item, ext, arm):
+    """(span text, forms) for an arm: gold marks for ban_gold, the arm's span file for the C2 tagger/lexicon arms
+    (a sentence missing from the file gets no span and no ban, counted as span_missing), else span_info."""
+    if arm == BAN_GOLD:
+        return span_info({**cfg, "idiom_source": "gold"}, lang, item, ext)
+    f = cfg.get("span_files", {}).get(arm)
+    if f:
+        s = _span_file(f).get(f"{lang}|{item['source_sent_id']}")
+        return (s["span"], list(s["forms"])) if s else ("", [])
+    return span_info(cfg, lang, item, ext)
+
+
 def _shots(cfg, lang, it, pool, arm):
     """Few-shot examples; arm a2b (or shot_filter.clean_only) keeps only shots whose reference removes the idiom."""
     clean_only = arm == A2B or cfg["shot_filter"]["clean_only"]
@@ -52,25 +74,30 @@ def run_simple(chat, cfg, arm, lang, items, pool, ext, bans_for=None, bs=None):
     """Arms 1, 2, 2b, 3, z3 and the steering arms: one greedy completion per sentence."""
     seed, style, k = cfg["seed"], cfg["shot_style"], cfg["n_shots"]
     convs, spans, forms_l = [], [], []
+    banned_arm = arm in (A3, Z3, H1, H2) or arm in HINT_BAN_ARMS or arm == SFT_BAN
     for it in items:
         shots = [] if arm in ZERO_SHOT_ARMS else _shots(cfg, lang, it, pool, arm)
         strict = arm == A2B
-        if arm in (A3, Z3, H1, H2):
-            sp, forms = span_info(cfg, lang, it, ext)
+        if arm in (A3, Z3, H1, H2) or arm in HINT_BAN_ARMS:
+            sp, forms = span_for(cfg, lang, it, ext, arm)
             convs.append(prompts.rewrite_conv(lang, it, shots, style, span=sp, variant=HINT_ARMS.get(arm)))
+            spans.append(sp); forms_l.append(forms)
+        elif arm == SFT_BAN:  # the SFT model was trained on the plain prompt: no hint, ban only
+            sp, forms = span_for(cfg, lang, it, ext, arm)
+            convs.append(prompts.rewrite_conv(lang, it, shots, style))
             spans.append(sp); forms_l.append(forms)
         else:
             convs.append(prompts.rewrite_conv(lang, it, shots, style, strict=strict))
     bans = None
-    if arm in (A3, Z3, H1, H2):
+    if banned_arm:
         bans = [ban.build_ban(chat.tok, f, it["raw_text"], lang, cfg["ban"]) if f else None
                 for it, f in zip(items, forms_l)]
     raw = chat.generate(convs, max_new_tokens=cfg["max_new_tokens"], bans=bans, bs=_bs(cfg))
     preds = [clean(r[0], it["raw_text"]) for r, it in zip(raw, items)]
     per = [{"sid": it["source_sent_id"], "raw": r[0]} for it, r in zip(items, raw)]
-    if arm in (A3, Z3, H1, H2):
+    if banned_arm:
         for p, sp, f, b in zip(per, spans, forms_l, bans):
-            p.update(span=sp, forms=f, n_banned=len(b["single"]) + len(b["pair"]) if b else 0)
+            p.update(span=sp, forms=f, n_banned=len(b["single"]) + len(b["pair"]) if b else 0, span_missing=not f)
     return preds, per
 
 
@@ -274,7 +301,7 @@ def generate_phase(cfg, out, shard=(0, 1)):
         if not by_lang and mi % shard[1] != shard[0]:
             continue
         name = m["name"]
-        if gate[name]["gated"] and not common.has_token():
+        if gate[name]["gated"] and not common.has_token() and not common.cached(m["hf"]):
             status[name] = {"status": "skipped", "reason": f"gated ({gate[name]['gated']}) and no HF token"}
             print(f"[gen] {name}: {status[name]['reason']}", flush=True)
             continue
@@ -318,7 +345,7 @@ def generate_phase(cfg, out, shard=(0, 1)):
                         with steer.steering(chat, direction, alpha):
                             preds, per = run_simple(chat, cfg, A2, lang, items, pool, ext)
                         extra = {"alpha": alpha, "layer": direction["layer"]}
-                    elif arm in (A1, A2, A2B, A3, Z3, H1, H2):
+                    elif arm in (A1, A2, A2B, A3, Z3, H1, H2) or arm in C2_SIMPLE_ARMS:
                         preds, per = run_simple(chat, cfg, arm, lang, items, pool, ext)
                         extra = {"variant": HINT_ARMS[arm], "local_text": lang in hints.LOCAL} if arm in HINT_ARMS else {}
                     elif arm in C_POOL_ARMS:  # c2 / c1_n8 / c3 share one pool owned by c1_n8

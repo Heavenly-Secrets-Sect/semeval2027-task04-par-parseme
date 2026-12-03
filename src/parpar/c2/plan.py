@@ -1,0 +1,146 @@
+"""Session config -> ordered job list (pure python, unit-tested). Priority = list order: smoke gates first (fail fast),
+then the meaning-filter thresholds and the CPU rescoring, then per draw/seed s: tagger folds of seed s, SFT folds of
+seed s, decoding of draw s, scoring of draw s (so a killed session still holds complete, scored draws).
+
+Pairing rule: evaluation draw s (sentence sample seed s) uses the tagger and the SFT adapters trained with seed s."""
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+COMMON_MODELS = ["bert-base-multilingual-cased", "sentence-transformers/LaBSE", "intfloat/multilingual-e5-base"]
+
+
+@dataclass
+class Job:
+    id: str
+    kind: str                      # duration-prior key (measured durations of the same kind replace the prior)
+    argv: list                     # arguments after `python -m parpar c2 job`
+    gpus: int = 1                  # 0 = CPU (setsid, CUDA hidden), 1, or 2 (both T4s)
+    requires: list = field(default_factory=list)   # must have succeeded
+    after: list = field(default_factory=list)      # must have finished (any status)
+    models: list = field(default_factory=list)     # HF repos the parent downloads before the start
+    optional: bool = False         # failure does not fail the session
+    gate: str = ""                 # "family" for candidate-trying gates (tagger:<t> | sft | <decode family>)
+    candidates: list = field(default_factory=list)  # gate only: model specs tried in order
+    hook: str = ""                 # parent-side pure-python step after the job (assemble)
+
+
+def load(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def priors(scfg):
+    p = {"mp": 300, "rescore": 900, "score": 600, "gate:sft": 1500}
+    for t, tc in scfg.get("taggers", {}).items():
+        p[f"tag:{t}"] = tc.get("est_s", 480)
+        p[f"gate:tagger:{t}"] = 420
+    for f, fc in scfg.get("families", {}).items():
+        p[f"dec:{f}"] = fc.get("est_s", 700)
+        p[f"gate:{f}"] = fc.get("gate_est_s", 900)
+    if scfg.get("sft"):
+        p["sft"] = scfg["sft"].get("est_s", 3000)
+    return p
+
+
+def build(scfg, smoke_only=False):
+    k = scfg.get("n_folds", 5)
+    draws = scfg["draws"]
+    jobs = []
+    # ---- smoke gates (fail fast) ----
+    for t, tc in scfg.get("taggers", {}).items():
+        jobs.append(Job(f"gate_tagger_{t}", f"gate:tagger:{t}", ["tagger", "--tagger", t, "--seed", "42", "--fold", "0",
+                                                                   "--smoke"],
+                        models=[tc["hf"]], optional=tc.get("optional", False), gate=f"tagger:{t}"))
+    if scfg.get("sft"):
+        sc = scfg["sft"]
+        jobs.append(Job("gate_sft", "gate:sft", ["sft-gate"], gate="sft", candidates=sc["candidates"],
+                        optional=sc.get("optional", False)))
+    for f, fc in scfg.get("families", {}).items():
+        jobs.append(Job(f"gate_{f}", f"gate:{f}", ["gate", "--family", f], gpus=fc.get("gpus", 1), gate=f,
+                        candidates=fc["candidates"], optional=fc.get("optional", False)))
+    jobs.append(Job("mp", "mp", ["mp"]))
+    if smoke_only:
+        return jobs
+    if scfg.get("rescore_org"):
+        jobs.append(Job("rescore_org", "rescore", ["rescore"], gpus=0, after=["mp"], optional=True))
+    # ---- per draw / seed ----
+    for s in draws:
+        tag_ids = {}
+        for t, tc in scfg.get("taggers", {}).items():
+            if s not in tc.get("seeds", draws):
+                continue
+            ids = []
+            for fo in range(k):
+                j = Job(f"tag_{t}_s{s}_f{fo}", f"tag:{t}", ["tagger", "--tagger", t, "--seed", str(s), "--fold", str(fo)],
+                        requires=[f"gate_tagger_{t}"], models=[tc["hf"]], optional=tc.get("optional", False),
+                        hook=f"tagger:{t}:{s}")
+                jobs.append(j)
+                ids.append(j.id)
+            tag_ids[t] = ids
+        sft_ids = []
+        if scfg.get("sft") and s in scfg["sft"].get("seeds", draws):
+            sc = scfg["sft"]
+            for fo in range(k):
+                j = Job(f"sft_s{s}_f{fo}", "sft", ["sft", "--seed", str(s), "--fold", str(fo)], requires=["gate_sft"],
+                        after=list(tag_ids.get(sc.get("tagger", "xlmr"), [])), optional=sc.get("optional", False),
+                        hook=f"sft:{s}")
+                jobs.append(j)
+                sft_ids.append(j.id)
+        dec_ids = []
+        for f, fc in scfg.get("families", {}).items():
+            if s not in fc.get("draws", draws):
+                continue
+            need = sorted({src.partition("+")[0] for a, src in scfg.get("span_arms", {}).items() if a in fc["arms"]})
+            after = [i for t in need for i in tag_ids.get(t, [])]
+            n_sh = fc.get("shards", 2)
+            for sh in range(n_sh):
+                j = Job(f"dec_{f}_d{s}_sh{sh}", f"dec:{f}", ["decode", "--family", f, "--draw", str(s), "--shard",
+                                                            f"{sh}/{n_sh}"],
+                        gpus=fc.get("gpus", 1), requires=[f"gate_{f}"], after=after, optional=fc.get("optional", False))
+                jobs.append(j)
+                dec_ids.append(j.id)
+        if dec_ids or sft_ids:
+            jobs.append(Job(f"score_d{s}", "score", ["score", "--draw", str(s)], after=dec_ids + sft_ids + ["mp"]))
+    return jobs
+
+
+def est_hours(scfg, ngpu=2):
+    """Rough planned wall hours: sum of priors per GPU over the 2 T4s (a 2-GPU job counts on both), plus 0.25 h
+    install/download. Used for kaggle-run.yml est_hours and the cycle card."""
+    pr = priors(scfg)
+    gpu_s = sum(pr.get(j.kind, 600) * max(1, j.gpus) for j in build(scfg) if j.gpus > 0)
+    return gpu_s / ngpu / 3600 + 0.25
+
+
+def validate(scfg):
+    """Problems in a session config (empty = fine)."""
+    probs = []
+    arms_with_span = set(scfg.get("span_arms", {}))
+    for f, fc in scfg.get("families", {}).items():
+        if not fc.get("candidates"):
+            probs.append(f"family {f}: no candidates")
+        for a in fc.get("arms", []):
+            if a in arms_with_span:
+                t = scfg["span_arms"][a].partition("+")[0]
+                if t not in scfg.get("taggers", {}):
+                    probs.append(f"family {f}: arm {a} needs tagger {t}, not in this session")
+    if scfg.get("sft"):
+        t = scfg["sft"].get("tagger", "xlmr")
+        if t not in scfg.get("taggers", {}):
+            probs.append(f"sft needs tagger {t}")
+        for s in scfg["sft"].get("seeds", []):
+            if s not in scfg["draws"]:
+                probs.append(f"sft seed {s} is not an evaluation draw (pairing rule)")
+    for t, tc in scfg.get("taggers", {}).items():
+        for s in tc.get("seeds", []):
+            if s not in scfg["draws"]:
+                probs.append(f"tagger {t} seed {s} is not an evaluation draw (pairing rule)")
+    ids = [j.id for j in build(scfg)]
+    if len(ids) != len(set(ids)):
+        probs.append("duplicate job ids")
+    known = set(ids)
+    for j in build(scfg):
+        for d in j.requires + j.after:
+            if d not in known:
+                probs.append(f"{j.id}: unknown dependency {d}")
+    return probs

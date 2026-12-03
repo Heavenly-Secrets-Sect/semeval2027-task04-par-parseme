@@ -19,13 +19,16 @@ class Chat:
         kw = {}
         quant = spec.get("quant", "none")
         if self.cuda:
-            kw["dtype"] = torch.float16  # T4: no bf16
+            # T4: no bf16. spec "dtype": "auto" keeps the checkpoint's own dtype/quantisation (gpt-oss MXFP4, C2 gate)
+            kw["dtype"] = "auto" if spec.get("dtype") == "auto" else torch.float16
             if quant == "4bit":
                 from transformers import BitsAndBytesConfig
                 kw["quantization_config"] = BitsAndBytesConfig(
                     load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.float16,
                     bnb_4bit_use_double_quant=True)
-            kw["device_map"] = {"": 0}
+            kw["device_map"] = spec.get("device_map", {"": 0})  # "auto" spreads one model over both T4s
+            if spec.get("max_memory"):
+                kw["max_memory"] = {(int(k) if str(k).isdigit() else k): v for k, v in spec["max_memory"].items()}
         else:  # local smoke: fp32 + eager attention (fp16 on MPS gives garbage, see C0)
             kw["dtype"] = torch.float32
             kw["attn_implementation"] = "eager"
@@ -38,6 +41,21 @@ class Chat:
         self.model.eval()
         self.load_s = time.time() - t
         self.chat_kwargs = spec.get("chat_kwargs", {})
+
+    @classmethod
+    def wrap(cls, model, tok, spec):
+        """A Chat around an already loaded model (C2: the QLoRA-SFT model right after training)."""
+        import torch
+        self = cls.__new__(cls)
+        self.torch, self.spec, self.hf = torch, spec, spec["hf"]
+        self.cuda = torch.cuda.is_available()
+        self.device = "cuda" if self.cuda else "cpu"
+        self.tok, self.model, self.load_s = tok, model, 0.0
+        self.tok.padding_side = "left"
+        if self.tok.pad_token is None:
+            self.tok.pad_token = self.tok.eos_token
+        self.chat_kwargs = spec.get("chat_kwargs", {})
+        return self
 
     def unload(self):
         del self.model
@@ -60,7 +78,7 @@ class Chat:
         if not bool(self.torch.isfinite(logits).all()):
             return False, "non-finite logits"
         out = self.generate([[{"role": "user", "content": "Write one short sentence about the sea."}]],
-                            max_new_tokens=24)[0][0]
+                            max_new_tokens=self.spec.get("probe_tokens", 24))[0][0]
         letters = sum(ch.isalpha() for ch in out)
         return (letters >= 8, f"probe output: {out[:60]!r}")
 
@@ -91,7 +109,11 @@ class Chat:
                 kw["logits_processor"] = LogitsProcessorList([BanProcessor(bans, n if sample else 1)])
             with torch.no_grad():
                 gen = self.model.generate(**enc, **kw)
-            texts = self.tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+            if self.spec.get("final_channel"):  # gpt-oss (harmony): keep only the final channel, drop the reasoning
+                texts = [final_channel(t) for t in
+                         self.tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=False)]
+            else:
+                texts = self.tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
             k = n if sample else 1
             return [texts[j * k:(j + 1) * k] for j in range(len(convs))]
         except torch.cuda.OutOfMemoryError:
@@ -129,3 +151,19 @@ class Chat:
 
 
 clean = base_generate.clean
+
+FINAL_MARK = "<|channel|>final<|message|>"
+END_MARKS = ("<|return|>", "<|end|>", "<|endoftext|>", "<|start|>")
+
+
+def final_channel(text):
+    """Text of the harmony 'final' channel (empty if the model never reached it, e.g. reasoning cut by the length cap)."""
+    i = text.rfind(FINAL_MARK)
+    if i < 0:
+        return ""
+    out = text[i + len(FINAL_MARK):]
+    for m in END_MARKS:
+        j = out.find(m)
+        if j >= 0:
+            out = out[:j]
+    return out.strip()

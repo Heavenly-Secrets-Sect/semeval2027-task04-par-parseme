@@ -12,3 +12,4 @@ jsonschema
 sentence-transformers
 huggingface_hub
 # C1c stage (installed by run_kaggle.sh on Kaggle, both optional, the code falls back lingua -> langid -> script check): lingua-language-detector langid
+# C2 stage (installed by run_kaggle.sh on Kaggle): peft (QLoRA-SFT), protobuf sentencepiece (mDeBERTa tokenizer), kernels (gpt-oss MXFP4, s8 only)

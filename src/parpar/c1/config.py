@@ -15,7 +15,15 @@ C2, C8, C3 = "c2_n4_rerank", "c1_n8_rerank", "c3_n8_simfilter"      # share ONE 
 F1 = "f1_zs_simfilter"                                              # z3 greedy, resample only when the filter rejects it
 HINT_ARMS = {H1: "local", H2: "meaning"}
 C_POOL_ARMS = (C2, C8, C3)
-ZERO_SHOT_ARMS = (A1, Z3, Z4, Z4_NODIV, H1, H2, C2, C8, C3, F1)
+# C2 arms (see cycles.md C2): z3 decoding (zero-shot prompt with the span hint + hard ban) with the span taken from an
+# encoder tagger (out-of-fold), the train-fold lexicon then the tagger, or the gold [[ ]] marks (oracle); and QLoRA-SFT
+# decoding (plain zero-shot prompt as trained, no hint) without and with the tagger-span ban. Span files: cfg["span_files"].
+BAN_TAGGER, BAN_LEX, BAN_GOLD, BAN_MDEB = "ban_tagger", "ban_lex_tagger", "ban_gold", "ban_tagger_mdeb"
+SFT_ZS, SFT_BAN = "sft_zs", "sft_ban_tagger"
+HINT_BAN_ARMS = (BAN_TAGGER, BAN_LEX, BAN_GOLD, BAN_MDEB)   # prompt with "Idiom to remove: <span>" + ban, like z3
+SFT_ARMS = (SFT_ZS, SFT_BAN)
+C2_SIMPLE_ARMS = HINT_BAN_ARMS + SFT_ARMS
+ZERO_SHOT_ARMS = (A1, Z3, Z4, Z4_NODIV, H1, H2, C2, C8, C3, F1) + C2_SIMPLE_ARMS
 SPAN_ARMS = (A3, A4, A4_NOBT, A4_NODIV, Z3, Z4, Z4_NODIV, H1, H2, C2, C8, C3, F1)  # arms that need the extracted idiom span
 
 DEFAULTS = {
@@ -43,6 +51,7 @@ DEFAULTS = {
     "calib": {"enabled": True, "n_per_lang": 20},
     "kill": {"wrong_lang_max": 0.20, "judge_auc_min": 0.85, "langs": ["KA", "HE", "FA"]},
     "models": [], "judges": [],
+    "span_files": {},  # C2: arm -> JSON file {lang|sid: {"span", "forms"}} (tagger / lexicon spans, out-of-fold)
 }
 
 

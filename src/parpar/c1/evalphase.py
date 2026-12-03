@@ -81,6 +81,11 @@ def score_phase(cfg, out):
             row[f"wrong_lang_{li.requested}"] = sum(li.wrong(p, lang) for p in preds) / len(preds)
             row[f"src_wrong_lang_{li.requested}"] = sum(li.wrong(s, lang) for s in srcs) / len(srcs)
             row[f"backend_{li.requested}"] = li.backend
+        # C2: our idiom-still-present rate = any content form of the GOLD span (or its stem) left in the output; a
+        # stricter, model-free complement to the official gate (which only needs one idiom token removed)
+        gforms = [idiom.content_forms(idiom.gold_span_tokens(it["text"]), lang, cfg["ban"]) for it in items]
+        present = [bool(idiom.present(p, f, lang)) for p, f in zip(preds, gforms)]
+        row["idiom_present_gold"] = sum(present) / len(present)
         per = meta.get("per_sentence", [])
         if arm in ("a3_ban", "a4_rerank") and (md / "extract" / f"{lang}.json").exists():
             ext = data.read_json(md / "extract" / f"{lang}.json")
@@ -95,7 +100,7 @@ def score_phase(cfg, out):
             row["fallback_rate"] = sum(p["fallback"] for p in per) / len(per)
             row["n_pass_mean"] = _mean([p["n_pass"] for p in per])
         data.write_json(d / "persent.json", {"gate": gate, "sim": sims, "mp": msims, "bert": off["per_sentence"],
-                                             "sids": [it["source_sent_id"] for it in items]})
+                                             "present": present, "sids": [it["source_sent_id"] for it in items]})
         data.write_json(d / "score_row.json", row)
         rows.append(row)
         print(f"[score] {md.name} {arm} {lang} bert={row['gated_bertscore']:.1f} gate={row['gate_pass']:.2f}", flush=True)

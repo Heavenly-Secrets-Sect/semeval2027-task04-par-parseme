@@ -53,6 +53,16 @@ def has_token():
     return bool(os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN"))
 
 
+def cached(hf):
+    """True if the model's config is in the local Hugging Face cache (C2: gated models are downloaded once by the
+    session driver with the token, then loaded without it)."""
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        return isinstance(try_to_load_from_cache(hf, "config.json"), str)
+    except Exception:
+        return False
+
+
 def past_deadline(env):
     """True if the epoch-seconds deadline in os.environ[env] has passed (unset or invalid: never)."""
     try:

@@ -142,6 +142,77 @@ def cmd_c1c(a):
     return 0
 
 
+def cmd_c2(a):
+    """C2 cycle: `run` = session driver (Kaggle), `job` = one job (launched by the driver), `summary`, `plan`."""
+    from .c2 import plan
+    if a.action == "plan":
+        scfg = plan.load(a.config)
+        probs = plan.validate(scfg)
+        for j in plan.build(scfg, a.smoke_only):
+            print(f"{j.id:28s} {j.kind:18s} gpus={j.gpus} requires={','.join(j.requires) or '-'} "
+                  f"after={len(j.after)} optional={j.optional}")
+        print(f"planned wall hours (priors, 2 GPUs, + 0.25 h setup): {plan.est_hours(scfg):.2f}")
+        print("\n".join(probs) if probs else "config OK")
+        return 1 if probs else 0
+    if a.action == "summary":
+        from .c2 import summary
+        roots = [tuple(r.split("=", 1)) for r in a.roots]
+        troots = [tuple(r.split("=", 1)) for r in (a.tagger_roots or [])]
+        pairs = [tuple(p.split(",", 1)) for p in (a.pair or [])]
+        res = summary.write(roots, a.out, None, a.reps, troots, a.control, pairs)
+        print(summary.to_markdown(res))
+        return 0
+    if a.action == "run":
+        from .c2 import driver
+        scfg = plan.load(a.config)
+        probs = plan.validate(scfg)
+        if probs:
+            print("config problems:\n" + "\n".join(probs), flush=True)
+            return 3
+        return driver.Driver(scfg, a.config, a.root, a.work, a.partial, a.smoke_only).run()
+    # ---- job ----
+    scfg = plan.load(a.config)
+    name = a.job
+    if name == "tagger":
+        from .c2 import tagger
+        return tagger.run(scfg, a.tagger, a.seed, a.fold, a.root, a.smoke)
+    if name == "sft-gate":
+        from .c2 import sft
+        spec = scfg["sft"]["candidates"][a.cand]
+        rc = sft.run(scfg, 42, 0, a.root, spec, smoke=True)
+        if rc == 0:
+            from .c1.config import slug
+            m = json.loads((Path(a.root) / "sft" / slug(spec["name"]) / "seed42" / "smoke.json")
+                           .read_text(encoding="utf-8"))["train"]
+            f = Path(a.root) / "chosen" / "sft.json"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"family": "sft", "cand": a.cand, "spec": spec, "fallback": a.cand > 0,
+                                     "s_per_micro": m["s_per_micro"], "smoke_train": m}, indent=1), encoding="utf-8")
+            if a.cand > 0:
+                print(f"[gate] !!!!!! FALLBACK for sft: using {spec['hf']}", flush=True)
+        return rc
+    if name == "sft":
+        from .c2 import jobs, sft
+        ch = jobs.read_chosen(a.root, "sft")
+        if not ch:
+            print("no chosen SFT model (gate did not pass)", flush=True)
+            return 9
+        return sft.run(scfg, a.seed, a.fold, a.root, ch["spec"])
+    from .c2 import jobs
+    if name == "gate":
+        return jobs.gate(scfg, a.root, a.family, a.cand)
+    if name == "decode":
+        return jobs.decode(scfg, a.root, a.family, a.draw, tuple(int(x) for x in a.shard.split("/")))
+    if name == "score":
+        return jobs.score(scfg, a.root, a.draw)
+    if name == "mp":
+        return jobs.mp_thresholds(scfg, a.root)
+    if name == "rescore":
+        return jobs.rescore_org(scfg, a.root)
+    print(f"unknown job {name}")
+    return 2
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="parpar")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -186,5 +257,23 @@ def main(argv=None):
     c3.add_argument("--reps", type=int, default=2000)
     c3.add_argument("--stage", choices=["gen", "score"], default="score", help="check: gen = generation files only (retry loop), score = scored cells (final decision)")
     c3.set_defaults(f=cmd_c1c)
+    c2 = sub.add_parser("c2", help="C2 cycle: idiom tagger + ban, oracle, QLoRA-SFT, other generators (driver, jobs, summary)")
+    c2.add_argument("action", choices=["run", "job", "summary", "plan"])
+    c2.add_argument("job", nargs="?", help="job name (action job): tagger, sft, sft-gate, gate, decode, score, mp, rescore")
+    c2.add_argument("--config", default="configs/c2_s1.json")
+    c2.add_argument("--root", default="outputs/c2")
+    c2.add_argument("--work", default="outputs", help="run: folder zipped into the partial zip")
+    c2.add_argument("--partial", help="run: path of the partial zip (rewritten atomically after every job)")
+    c2.add_argument("--smoke-only", action="store_true", dest="smoke_only")
+    c2.add_argument("--tagger", default="xlmr"); c2.add_argument("--seed", type=int, default=42)
+    c2.add_argument("--fold", type=int, default=0); c2.add_argument("--smoke", action="store_true")
+    c2.add_argument("--cand", type=int, default=0); c2.add_argument("--family"); c2.add_argument("--draw", type=int, default=42)
+    c2.add_argument("--shard", default="0/1")
+    c2.add_argument("--roots", nargs="*", default=[], help="summary: label=path of a folder holding seed<S>/ (one per session)")
+    c2.add_argument("--tagger-roots", nargs="*", dest="tagger_roots", help="summary: label=path of a session root (tagger/)")
+    c2.add_argument("--control", help="summary: label:model:arm of the control")
+    c2.add_argument("--pair", action="append", help="summary: extra comparison 'a,b' (systems label:model:arm)")
+    c2.add_argument("--out", default="outputs/c2_summary"); c2.add_argument("--reps", type=int, default=2000)
+    c2.set_defaults(f=cmd_c2)
     a = p.parse_args(argv)
     return a.f(a)

@@ -1,9 +1,17 @@
 # Run manifest for the message-talisman Kaggle bot (see message-talisman/docs/kaggle-ci).
 notebook: par-parseme-ci        # dedicated CI slug; never reuse a hand-run notebook
-sessions: 2            # c1c_night: session 1 = control z3 + language-specific prompts + more candidates (weak languages); session 2 = control z3 + meaning-preservation filter (13 languages)
+# C2 (release c2-r1; smoke round c2-r0 = same manifest with STAGE=c2_smoke). Session -> configs/c2_s<k>.json:
+#  1 XLM-R tagger x3 seeds + Qwen2.5-7B z3 / ban_tagger / ban_lex_tagger / ban_gold + organizers' rescoring (~2.7 h)
+#  2 QLoRA-SFT Qwen2.5-7B seed 42, 5 folds, + tagger seed 42 (~3.1 h)     6 same, seed 123     7 same, seed 2024
+#  3 Qwen2.5-14B and Llama-3.1-8B (fallback Mistral-7B) z3 + ban_tagger (~4.7 h)
+#  4 Aya-Expanse-8B (fallback Qwen2.5-7B) z3 + ban_tagger (~2.6 h)
+#  5 rerun of Qwen2.5-7B ban_tagger (tagger retrained) + mDeBERTa-v3 tagger arm (~3.5 h)
+#  8 gpt-oss-20b ban_tagger on both T4s IF its smoke gate passes, else graceful stop (~6.6 h; ~0.5 h if the gate fails)
+sessions: 8
 accelerator: gpu       # 2 x Tesla T4
-internet: true         # needed to clone the repo, pip and download models/datasets
-budget_hours: 8        # c1c_night: smoke gate + 3 seeds, about 3-4 h per session (unmeasured); stops starting new work 30 min before the budget
-est_hours: 4           # per session (estimate, unmeasured for the new arms)
+internet: true         # clone the repo, pip, models
+budget_hours: 9        # Kaggle hard limit = 9.5 h; the driver starts nothing that would end after T0 + 7.75 h
+est_hours: 7           # per-session maximum (s8); the others plan 2.6-4.7 h (priors, unmeasured for the new jobs)
+secrets: ["HF_TOKEN"]  # gated Llama-3.1 / Aya: read once by the driver for downloads, never passed to a job
 setup: ""
-run: "STAGE=c1c_night bash run_kaggle.sh {session}"
+run: "STAGE=c2 bash run_kaggle.sh {session}"

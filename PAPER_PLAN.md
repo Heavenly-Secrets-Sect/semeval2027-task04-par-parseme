@@ -43,19 +43,19 @@ Protocol (PROTOCOL.md C1b/C1c): 13 languages x 25 train sentences per draw, draw
 | # | System | Paradigm | macro13 | Status |
 |---|---|---|---|---|
 | 1 | copy source | trivial | 0.00 (gate 0) | DONE (C0) |
-| 2 | organizers' gpt-oss baseline (official predictions; manual 47.6) | zero-shot, large LLM | 72.24 (CSV) | DONE from CSV; rescore with our scorer TODO c2-r1 |
+| 2 | organizers' gpt-oss baseline (official predictions; manual 47.6) | zero-shot, large LLM | 72.24 (CSV) | DONE from CSV; rescore with our scorer BUILT c2-r1 s1 (`org_baseline`) |
 | 3 | Qwen2.5-7B zero-shot (a1) | prompting | 59.32 (gate 0.693) | DONE C1b |
 | 4 | Qwen2.5-7B 5-shot (a2) | prompting | 43.91 (0.497) | DONE C1b |
 | 5 | Qwen2.5-7B zero-shot + LLM-span ban (z3, current candidate) | constrained prompting | 60.56 (0.702; weak 46.97) | DONE C1b/C1c |
-| 6 | **+ encoder-span ban (enc_span_ban)** | encoder + constrained prompting | - | TODO c2-r1 |
-| 7 | Qwen2.5-7B QLoRA-SFT (sft) | fine-tuning | - | TODO c2-r1 (1 training seed), c2-r2 (3 seeds) |
-| 8 | QLoRA-SFT + encoder-span ban (sft_enc_ban) | fine-tuning + constraint | - | TODO c2-r1 |
-| 9 | oracle-span ban (gold span, z3 decoding) | upper bound, not a system | - | TODO c2-r1 |
+| 6 | **+ encoder-span ban (enc_span_ban = `ban_tagger`)** | encoder + constrained prompting | - | BUILT c2-r1 s1 (rerun s5) |
+| 7 | Qwen2.5-7B QLoRA-SFT (sft = `sft_zs`) | fine-tuning | - | BUILT c2-r1 s2/s6/s7 (3 training seeds, 5 folds) |
+| 8 | QLoRA-SFT + encoder-span ban (sft_enc_ban = `sft_ban_tagger`) | fine-tuning + constraint | - | BUILT c2-r1 s2/s6/s7 |
+| 9 | oracle-span ban (gold span, z3 decoding; `ban_gold`) | upper bound, not a system | - | BUILT c2-r1 s1 |
 
-Counts: DONE 5 (1 still to be verified), RUNNING 0, TODO 4. The rows are kept to what a reviewer expects. Rerank z4 (60.69), the f1 meaning filter (60.39), Qwen3-8B (55.29) and the repaired few-shot a2b (46.81) move to the ablation and appendix tables. Note that row 2 is a different and much larger model whose predictions were made on train; we present it as a reference, not as an equal-compute baseline.
+Counts: DONE 5 (1 still to be verified), BUILT 4 (+ rescore of row 2), RUNNING 0, TODO 0. Exploratory rows built in c2-r1 for the appendix: Qwen2.5-14B, Llama-3.1-8B (or Mistral-7B), Aya-Expanse-8B (or Qwen2.5-7B), gpt-oss-20b (if it loads), each with z3 and `ban_tagger`. The rows are kept to what a reviewer expects. Rerank z4 (60.69), the f1 meaning filter (60.39), Qwen3-8B (55.29) and the repaired few-shot a2b (46.81) move to the ablation and appendix tables. Note that row 2 is a different and much larger model whose predictions were made on train; we present it as a reference, not as an equal-compute baseline.
 
 ## 6. Ablation and analysis tables
-- **Table 2 (RQ2), identifier ablation under the same z3 decoding.** Rows: no ban (a1 59.32, DONE); LLM span (z3 60.56, span-hit 0.53, gate 0.70; DONE, span-hit computed 2026-12-03 from the C1b zip); encoder span, train-only (TODO c2-r1); encoder span + train idiom lexicon lookup (TODO c2-r1, decode only); oracle span (TODO c2-r1). Columns: span-hit and token F1 per language, gate, macro13, weak mean. Optional, c2-r2 only if the encoder wins: a leave-one-language-out encoder for HE, RO and FR, which simulates the test-only EN and IT.
+- **Table 2 (RQ2), identifier ablation under the same z3 decoding.** Rows: no ban (a1 59.32, DONE); LLM span (z3 60.56, span-hit 0.53, gate 0.70; DONE, span-hit computed 2026-12-03 from the C1b zip); encoder span, train-only (BUILT c2-r1 s1: XLM-R-large `ban_tagger`; second encoder mDeBERTa-v3-base `ban_tagger_mdeb` BUILT s5, exploratory); encoder span + idiom lexicon lookup (BUILT s1 as `ban_lex_tagger`, leave-one-sentence-out lexicon = seen-idiom simulation, exploratory: a train-fold lexicon never fires under idiom-grouped folds); oracle span (BUILT s1 `ban_gold`). Run-to-run noise of the encoder row: s5 retrains the tagger (BUILT). Columns: span-hit and token F1 per language, gate, macro13, weak mean. Optional, c2-r2 only if the encoder wins: a leave-one-language-out encoder for HE, RO and FR, which simulates the test-only EN and IT.
 - **Table 3 (RQ1/RQ3), prompting ablations already run (all DONE).** Columns: few-shot vs repaired few-shot (a2b 46.81), rerank z4 60.69 and z4_nodiv 60.50, language-specific prompts h1 59.07 and h2 59.45, n4/n8 candidates 59.90/59.60, meaning filter f1 60.39 with drift 0.236 -> 0.137, Qwen3-8B z3 55.29. One line each with its CI; the message is that nothing beats z3 on generation-side changes.
 - **Table 4 (RQ3), proxy vs human (DONE, CPU, from the organizers' CSVs).** Spearman correlation of gated BERTScore with the manual total: 0.51 over all sentences, 0.30 among gate passes, 0.38 across language means; per-language rho from 0.35 (PT) to 0.76 (HE); 91% of gate failures get a manual score of 0; correlations with I/S/G are 0.43/0.51/0.48. Optional, drop if over budget: e5 cosine (the meaning-filter signal) against the human S and I scores, CPU in c2-r1.
 - **Figure 1 (RQ2/RQ3, DONE).** Gate pass split by span hit or miss, per language (0.99 vs 0.37), with HE highlighted.
@@ -125,3 +125,4 @@ Budget: about 16 session-hours have been spent so far (C1 + C1b + C1c, including
 | Date | Change | Results seen? |
 |---|---|---|
 | 2026-12-03 | First plan. Facts 0.1-0.3 were computed from on-disk files: the organizers' CSVs and the C1b z3 meta.json. | C1/C1b/C1c seen; C2 not run |
+| 2026-12-03 | C2 built for the owner's big round: c2-r1 now runs 5 folds and 3 training seeds for every trained row (the c2-r2 seed work folded in), adds exploratory generator rows (Qwen2.5-14B, Llama-3.1-8B/Mistral, Aya-Expanse-8B/Qwen, gpt-oss-20b), a second encoder (mDeBERTa) and a rerun of `ban_tagger`; the lexicon is leave-one-sentence-out; primary CI = sentence-cluster bootstrap (PROTOCOL C2). Row statuses TODO -> BUILT | No C2 result |
