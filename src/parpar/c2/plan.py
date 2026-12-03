@@ -23,6 +23,7 @@ class Job:
     gate: str = ""                 # "family" for candidate-trying gates (tagger:<t> | sft | <decode family>)
     candidates: list = field(default_factory=list)  # gate only: model specs tried in order
     hook: str = ""                 # parent-side pure-python step after the job (assemble)
+    max_s: float = 0               # >0: the driver kills the job after this many seconds (counts as a failure)
 
 
 def load(path):
@@ -57,10 +58,11 @@ def build(scfg, smoke_only=False):
                         optional=sc.get("optional", False)))
     for f, fc in scfg.get("families", {}).items():
         jobs.append(Job(f"gate_{f}", f"gate:{f}", ["gate", "--family", f], gpus=fc.get("gpus", 1), gate=f,
-                        candidates=fc["candidates"], optional=fc.get("optional", False)))
+                        candidates=fc["candidates"], optional=fc.get("optional", False),
+                        max_s=fc.get("gate_timeout_s", 0)))
     jobs.append(Job("mp", "mp", ["mp"]))
     if smoke_only:
-        return jobs
+        return _serialize_families(scfg, jobs)
     if scfg.get("rescore_org"):
         jobs.append(Job("rescore_org", "rescore", ["rescore"], gpus=0, after=["mp"], optional=True))
     # ---- per draw / seed ----
@@ -101,6 +103,18 @@ def build(scfg, smoke_only=False):
                 dec_ids.append(j.id)
         if dec_ids or sft_ids:
             jobs.append(Job(f"score_d{s}", "score", ["score", "--draw", str(s)], after=dec_ids + sft_ids + ["mp"]))
+    return _serialize_families(scfg, jobs)
+
+
+def _serialize_families(scfg, jobs):
+    """Family option "after_families": its gate and decode jobs start only after every job of those families ended
+    (disk: s3 deletes the 14B snapshot before downloading the 8B; the driver drops caches no pending job needs)."""
+    for f, fc in scfg.get("families", {}).items():
+        prev = [j.id for j in jobs for g in fc.get("after_families", [])
+                if j.id == f"gate_{g}" or j.id.startswith(f"dec_{g}_")]
+        for j in jobs:
+            if j.id == f"gate_{f}" or j.id.startswith(f"dec_{f}_"):
+                j.after = list(dict.fromkeys(j.after + prev))
     return jobs
 
 
@@ -136,6 +150,10 @@ def validate(scfg):
             if s not in scfg["draws"]:
                 probs.append(f"tagger {t} seed {s} is not an evaluation draw (pairing rule)")
     ids = [j.id for j in build(scfg)]
+    for f, fc in scfg.get("families", {}).items():
+        for g in fc.get("after_families", []):
+            if g not in scfg.get("families", {}):
+                probs.append(f"family {f}: after_families names unknown family {g}")
     if len(ids) != len(set(ids)):
         probs.append("duplicate job ids")
     known = set(ids)

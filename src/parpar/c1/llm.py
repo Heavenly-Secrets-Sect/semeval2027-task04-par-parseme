@@ -38,6 +38,8 @@ class Chat:
         self.model = AutoModelForCausalLM.from_pretrained(self.hf, **kw)
         if not self.cuda:
             self.model.to(self.device)
+        if spec.get("require_quantized"):
+            check_quantized_on_gpu(self.model)
         self.model.eval()
         self.load_s = time.time() - t
         self.chat_kwargs = spec.get("chat_kwargs", {})
@@ -151,6 +153,20 @@ class Chat:
 
 
 clean = base_generate.clean
+
+def check_quantized_on_gpu(model):
+    """gpt-oss on T4: without the MXFP4 kernels transformers silently dequantises the experts (~40 GB bf16) and offloads.
+    Raise (the smoke gate then skips the model) unless the expert weights are still MXFP4 blocks and nothing sits on
+    CPU, disk or meta."""
+    placed = set(str(v) for v in (getattr(model, "hf_device_map", None) or {}).values())
+    bad = placed & {"cpu", "disk", "meta"}
+    devs = {p.device.type for p in model.parameters()} | {b.device.type for b in model.buffers()}
+    if bad or devs - {"cuda"}:
+        raise RuntimeError(f"model not fully on GPU (device map {sorted(placed)}, parameter devices {sorted(devs)})")
+    names = [n for n, _ in model.named_parameters()] + [n for n, _ in model.named_buffers()]
+    if not any(n.endswith("_blocks") for n in names):
+        raise RuntimeError("MXFP4 expert weights were dequantised (no *_blocks tensors): needs triton>=3.4 + kernels")
+
 
 FINAL_MARK = "<|channel|>final<|message|>"
 END_MARKS = ("<|return|>", "<|end|>", "<|endoftext|>", "<|start|>")

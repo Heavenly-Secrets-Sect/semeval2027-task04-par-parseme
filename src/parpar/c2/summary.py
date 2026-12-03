@@ -18,7 +18,10 @@ WEAK = ["HE", "RO", "FR"]
 SIDE = ["gate_pass", "copy_rate", "garbage_rate", "wrong_lang_lingua", "idiom_present_gold", "mp_below_tau", "entropy",
         "variety", "balance"]
 CONTROL_MODEL, CONTROL_ARM = "qwen2.5-7b", "z3_zs_ban"
-BANNED_ARMS = ("z3_zs_ban", "ban_tagger", "ban_lex_tagger", "ban_gold", "ban_tagger_mdeb", "sft_ban_tagger")
+# upper bounds that use gold annotations (never a system, never in a selection rule): the gold span, and the lexicon of
+# the OTHER gold annotations of the same idiom (folds are grouped by idiom, so a lexicon hit is gold from the held-out fold)
+ORACLE_ARMS = ("ban_gold", "oracle_lex_tagger")
+BANNED_ARMS = ("z3_zs_ban", "ban_tagger", "oracle_lex_tagger", "ban_gold", "ban_tagger_mdeb", "sft_ban_tagger")
 
 
 def _read(p):
@@ -145,6 +148,8 @@ def tagger_tables(tagger_roots):
             if not evs:
                 continue
             ent = {"seeds": [e["seed"] for e in evs], "collapsed_folds": {e["seed"]: e["collapsed_folds"] for e in evs},
+                   "spans_sha256": {e["seed"]: e.get("spans_sha256") for e in evs},
+                   "train_seeds": {e["seed"]: e.get("train_seed", e["seed"]) for e in evs},
                    "lexicon_coverage": evs[0].get("lexicon_coverage"), "sources": {}}
             for src in ("tagger", "lex_tagger"):
                 tab = {}
@@ -159,6 +164,26 @@ def tagger_tables(tagger_roots):
     return out
 
 
+def span_agreement(tagger_roots):
+    """Across sessions, per tagger and draw seed: sha256 of spans.json and the share of sentences whose banned forms are
+    identical to the first session's (GPU kernels are not bit-deterministic, so retrained taggers may differ)."""
+    res = {}
+    by = {}
+    for label, r in tagger_roots:
+        for f in sorted((Path(r) / "tagger").glob("*/seed*/spans.json")) if (Path(r) / "tagger").exists() else []:
+            by.setdefault((f.parent.parent.name, f.parent.name), []).append((label, f))
+    for (t, sd_), lst in by.items():
+        ref_label, ref = lst[0][0], _read(lst[0][1])
+        ent = {"reference": ref_label, "sessions": {}}
+        for label, f in lst:
+            x = _read(f)
+            same = sum(1 for k, v in ref.items() if x.get(k, {}).get("forms") == v["forms"])
+            sha = (f.parent / "spans.sha256").read_text().strip() if (f.parent / "spans.sha256").exists() else None
+            ent["sessions"][label] = {"sha256": sha, "same_forms": same / max(1, len(ref))}
+        res[f"{t}:{sd_}"] = ent
+    return res
+
+
 def pairs_for(systems, control):
     out = [(s, control) for s in systems if control and s != control]
     by = {}
@@ -166,14 +191,14 @@ def pairs_for(systems, control):
         lab, model, arm = s.split(":", 2)
         by[(lab, model, arm)] = s
     for (lab, model, arm), s in by.items():
-        for a, b in (("ban_tagger", "z3_zs_ban"), ("ban_tagger_mdeb", "ban_tagger"), ("ban_lex_tagger", "ban_tagger"),
+        for a, b in (("ban_tagger", "z3_zs_ban"), ("ban_tagger_mdeb", "ban_tagger"), ("oracle_lex_tagger", "ban_tagger"),
                      ("sft_ban_tagger", "sft_zs"), ("ban_gold", "ban_tagger")):
             if arm == a and (lab, model, b) in by:
                 out.append((s, by[(lab, model, b)]))
-        if control and arm == "ban_tagger":  # generator comparison: same span source, other model
+        if control and arm == "ban_tagger":  # generator comparison: same spans -> the SAME session's Qwen2.5-7B reference
             cl, cm, _ = control.split(":", 2)
-            ref = by.get((cl, cm, "ban_tagger"))
-            if ref and ref != s:
+            ref = by.get((lab, cm, "ban_tagger")) or by.get((cl, cm, "ban_tagger"))
+            if ref and ref != s and model != cm:
                 out.append((s, ref))
         if control and arm == "sft_ban_tagger":
             cl, cm, _ = control.split(":", 2)
@@ -200,6 +225,7 @@ def summarize(roots, scfg=None, reps=2000, tagger_roots=(), control=None, extra_
     sg = {s: span_gate(cells[s], gold) for s in cells if s.split(":", 2)[2] in BANNED_ARMS}
     tt = tagger_tables(tagger_roots)
     res = {"control": control, "systems": st, "comparisons": comps, "span_gate": sg, "taggers": tt,
+           "span_agreement": span_agreement(tagger_roots),
            "decisions": decide(st, comps, tt, control)}
     for label, r in roots:
         f = Path(r) / "rescore.json"
@@ -235,8 +261,9 @@ def decide(st, comps, tt, control):
                   and not (v["side"]["mp_below_tau"] > ctl["side"]["mp_below_tau"] + 0.05))
             d.setdefault("c_sft", {})[s] = {"macro": v["macro"], "control": ctl["macro"], "side": v["side"],
                                             "verdict": "SFT continues" if ok else "SFT negative row"}
+        lab = s.split(":", 2)[0]
         if arm == "ban_tagger" and s.split(":", 2)[1] != cm:
-            c2 = comps.get(f"{s} vs {cl}:{cm}:ban_tagger")
+            c2 = comps.get(f"{s} vs {lab}:{cm}:ban_tagger") or comps.get(f"{s} vs {cl}:{cm}:ban_tagger")
             if c2 and c2.get("n_seeds"):
                 ok = (c2["beats_boot"] and v["side"]["wrong_lang_lingua"] <= 0.05 and v["side"]["garbage_rate"] <= 0.01)
                 d.setdefault("d_generator", {})[s] = {"diff": c2["boot"], "boot_lo": c2["boot_lo"],
@@ -255,10 +282,19 @@ def to_markdown(r):
          "SECONDARY = paired t over draws (df = draws - 1). Systems missing a language in a draw drop that draw.", ""]
     L += ["| system | draws | macro13 +- sd | weak (HE/RO/FR) | " + " | ".join(SIDE) + " |",
           "|---|---|---|---|" + "---|" * len(SIDE)]
-    for s, v in sorted(r["systems"].items(), key=lambda kv: -(kv[1]["macro"] if kv[1]["macro"] == kv[1]["macro"] else -1e9)):
+    order = sorted(r["systems"].items(), key=lambda kv: -(kv[1]["macro"] if kv[1]["macro"] == kv[1]["macro"] else -1e9))
+    systems = [(s, v) for s, v in order if s.split(":", 2)[2] not in ORACLE_ARMS]
+    oracles = [(s, v) for s, v in order if s.split(":", 2)[2] in ORACLE_ARMS]
+    for s, v in systems:
         inc = f" (incomplete {v['incomplete_seeds']})" if v["incomplete_seeds"] else ""
         L.append(f"| {s} | {v['seeds']}{inc} | {_f(v['macro'])} +- {_f(v['macro_sd'])} | {_f(v['weak'])} | "
                  + " | ".join(_f(v["side"][k], 3) for k in SIDE) + " |")
+    if oracles:
+        L += ["", "## ORACLE / upper-bound rows (use gold annotations; not systems, in no selection rule)", "",
+              "| oracle | draws | macro13 +- sd | weak | gate_pass | idiom_present_gold |", "|---|---|---|---|---|---|"]
+        for s, v in oracles:
+            L.append(f"| {s} | {v['seeds']} | {_f(v['macro'])} +- {_f(v['macro_sd'])} | {_f(v['weak'])} | "
+                     f"{_f(v['side']['gate_pass'], 3)} | {_f(v['side']['idiom_present_gold'], 3)} |")
     L += ["", "## Paired comparisons (a - b)", "",
           "| a vs b | draws | diff | bootstrap CI | t CI | weak diff [boot CI] | beats (boot) |", "|---|---|---|---|---|---|---|"]
     for k, c in r["comparisons"].items():
@@ -291,6 +327,12 @@ def to_markdown(r):
             m, he = v.get("MACRO", {}), v.get("HE", {})
             L.append(f"| {s} | {_f(m.get('hit'), 3)} | {_f(m.get('gate_if_hit'), 3)} | {_f(m.get('gate_if_miss'), 3)} | "
                      f"{_f(he.get('hit'), 3)} | {_f(he.get('gate_if_miss'), 3)} |")
+    if r.get("span_agreement"):
+        L += ["", "## Tagger spans across sessions (same training seed; GPU kernels are not bit-deterministic)", "",
+              "| tagger:seed | session | sha256 (12) | same forms as reference |", "|---|---|---|---|"]
+        for k, e in r["span_agreement"].items():
+            for lab, v in e["sessions"].items():
+                L.append(f"| {k} | {lab} | {(v['sha256'] or '-')[:12]} | {_f(v['same_forms'], 3)} |")
     if r.get("org_rescore"):
         L += ["", "## Organizers' baseline rescored", "", "```", json.dumps(r["org_rescore"], indent=1), "```"]
     L += ["", "## Decision rules (PAPER_PLAN 8, PROTOCOL C2)", "", "```", json.dumps(r["decisions"], indent=1, default=str),

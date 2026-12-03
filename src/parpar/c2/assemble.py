@@ -59,9 +59,9 @@ def tagger(root, scfg, tname, seed, items=None):
     drawn = draw_sids(scfg)
     lex_cov = {}
     for lang, its in items.items():
-        # Lexicon = gold idioms of every OTHER train sentence (leave-one-sentence-out). A train-FOLD lexicon never fires
-        # under idiom-grouped folds (0/95 FR), so the lexicon arm simulates the seen-idiom case of the test set (about
-        # half of the test idioms occur in train): exploratory, see PROTOCOL C2.
+        # ORACLE lexicon = gold idioms of every OTHER train sentence (leave-one-sentence-out). Folds are grouped by idiom,
+        # so every hit is another gold annotation of the same idiom from the held-out fold: an upper bound for "seen
+        # idiom" lookup (arm oracle_lex_tagger), never a system. A train-FOLD lexicon never fires (0/95 FR).
         full = spans.build_lexicon(its, lang)
         for it in its:
             sid, raw = it["source_sent_id"], it["raw_text"]
@@ -111,9 +111,21 @@ def tagger(root, scfg, tname, seed, items=None):
             src[part]["MACRO"] = {m: sum(v[m] for v in ls) / len(ls) for m in ("micro_f1", "hit", "exact", "mean_f1")} if ls else {}
         ev["sources"][name] = src
     ev["lexicon_coverage"] = {l: sum(v) / len(v) for l, v in lex_cov.items()}
+    ev["spans_sha256"] = spans_hash(out_t)
+    ev["train_seed"] = metas[0].get("train_seed", seed) if metas else seed
     _write(d / "span_eval.json", ev)
+    (d / "spans.sha256").write_text(ev["spans_sha256"] + "\n", encoding="utf-8")
     _write(d / "spans.json", out_t)  # last: its existence means 'ready'
+    print(f"[assemble] {tname} seed {seed} (train seed {ev['train_seed']}) spans.json sha256 {ev['spans_sha256']}", flush=True)
     return True
+
+
+def spans_hash(spans_by_key):
+    """sha256 of the canonical (sorted) span/forms content: identical across sessions iff the spans are identical."""
+    import hashlib
+    canon = json.dumps({k: [v["span"], v["forms"]] for k, v in sorted(spans_by_key.items())}, ensure_ascii=False,
+                       sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
 def _runs(raw, chars):

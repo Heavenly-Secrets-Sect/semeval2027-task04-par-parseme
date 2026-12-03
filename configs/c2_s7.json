@@ -30,7 +30,7 @@
  "families": {},
  "span_arms": {
   "ban_tagger": "xlmr",
-  "ban_lex_tagger": "xlmr+lex",
+  "oracle_lex_tagger": "xlmr+lex",
   "ban_tagger_mdeb": "mdeb",
   "sft_ban_tagger": "xlmr"
  },

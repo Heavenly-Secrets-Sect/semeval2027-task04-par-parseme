@@ -2,7 +2,7 @@
  "id": "c2_s1",
  "cycle": "C2",
  "session": 1,
- "_note": "s1: XLM-R-large idiom tagger (5 folds x 3 seeds) + Qwen2.5-7B z3 control, ban_tagger, ban_lex_tagger, ban_gold (oracle) on draws 42/123/2024 + CPU rescoring of the organizers' shipped predictions",
+ "_note": "s1: XLM-R-large idiom tagger (5 folds x 3 seeds) + Qwen2.5-7B z3 control, ban_tagger, oracle_lex_tagger, ban_gold (oracle) on draws 42/123/2024 + CPU rescoring of the organizers' shipped predictions",
  "draws": [
   42,
   123,
@@ -44,7 +44,7 @@
    "arms": [
     "z3_zs_ban",
     "ban_tagger",
-    "ban_lex_tagger",
+    "oracle_lex_tagger",
     "ban_gold"
    ],
    "est_s": 1200,
@@ -58,7 +58,7 @@
  },
  "span_arms": {
   "ban_tagger": "xlmr",
-  "ban_lex_tagger": "xlmr+lex",
+  "oracle_lex_tagger": "xlmr+lex",
   "ban_tagger_mdeb": "mdeb",
   "sft_ban_tagger": "xlmr"
  },

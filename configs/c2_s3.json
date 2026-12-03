@@ -2,7 +2,7 @@
  "id": "c2_s3",
  "cycle": "C2",
  "session": 3,
- "_note": "s3: larger/other open generators, zero-shot z3 (own LLM span) + ban_tagger (XLM-R spans retrained here): Qwen2.5-14B-Instruct 4-bit; Llama-3.1-8B-Instruct (gated, HF_TOKEN) with fallback Mistral-7B-Instruct-v0.3",
+ "_note": "s3: larger/other open generators, zero-shot z3 (own LLM span) + ban_tagger (XLM-R spans retrained here): Qwen2.5-14B-Instruct 4-bit; Llama-3.1-8B-Instruct (gated, HF_TOKEN) with fallback Mistral-7B-Instruct-v0.3. Same-session Qwen2.5-7B ban_tagger reference (identical spans) for rule (d); llama8b starts only after the 14B jobs ended and the 14B snapshot is deleted (disk).",
  "draws": [
   42,
   123,
@@ -53,6 +53,26 @@
    "shards": 2,
    "optional": true
   },
+  "qwen7b_ref": {
+   "candidates": [
+    {
+     "name": "qwen2.5-7b",
+     "hf": "Qwen/Qwen2.5-7B-Instruct",
+     "quant": "4bit",
+     "note": "same-span reference for the generator comparison (rule d)"
+    }
+   ],
+   "arms": [
+    "ban_tagger"
+   ],
+   "est_s": 500,
+   "gate_est_s": 600,
+   "gen_batch": 8,
+   "max_new_tokens": 96,
+   "gpus": 1,
+   "shards": 2,
+   "optional": false
+  },
   "llama8b": {
    "candidates": [
     {
@@ -78,12 +98,16 @@
    "max_new_tokens": 96,
    "gpus": 1,
    "shards": 2,
-   "optional": true
+   "optional": true,
+   "after_families": [
+    "qwen14b",
+    "qwen7b_ref"
+   ]
   }
  },
  "span_arms": {
   "ban_tagger": "xlmr",
-  "ban_lex_tagger": "xlmr+lex",
+  "oracle_lex_tagger": "xlmr+lex",
   "ban_tagger_mdeb": "mdeb",
   "sft_ban_tagger": "xlmr"
  },

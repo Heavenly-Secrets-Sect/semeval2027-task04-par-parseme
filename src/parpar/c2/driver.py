@@ -216,6 +216,15 @@ class Driver:
         for jid in list(self.running):
             p, t, gpus, lf = self.running[jid]
             rc = p.poll()
+            mx = self.by_id[jid].max_s
+            if rc is None and mx and time.time() - t > mx:  # e.g. the gpt-oss gate: time-limited, then skipped cleanly
+                log(f"!!!!!! {jid} exceeded its time limit ({mx:.0f}s): killed, counted as a failure")
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait(timeout=60)
+                rc = p.returncode if p.returncode not in (None, 0) else -9
             if rc is None:
                 continue
             lf.close()
@@ -232,7 +241,8 @@ class Driver:
                 self.tail(jid)
                 st["cand"] += 1
                 st["status"] = "pending"
-                self.drop_cache(bad)
+                if job.candidates[st["cand"]]["hf"] != bad:  # same repo with other load settings: keep the download
+                    self.drop_cache(bad)
                 self.hb("END", job, f"rc={rc} {dur:.0f}s (retry with next candidate)")
                 continue
             st.update(status="ok" if rc == 0 else "failed", rc=rc, seconds=dur)
@@ -250,12 +260,16 @@ class Driver:
                 log(f"!!!!!! STOP (graceful, exit 0): {self.abort}")
         else:
             self.after_ok(job)
+            if job.candidates and job.id in self.scfg.get("stop_session_if_fallback", []) \
+                    and self.state[job.id]["cand"] > 0:  # e.g. s4: Aya unavailable, the fallback duplicates s1
+                self.abort, self.graceful = f"{job.id} fell back to a model another session already runs", True
+                log(f"!!!!!! STOP (graceful, exit 0): {self.abort}")
         self.run_hook(job)
         self.cleanup()
         self.save()
         if job.kind == "score":
             self.summary(reps=500)
-        self.zip_partial()
+        self.zip_partial(force=True)  # after EVERY job (harness rule 2)
 
     def after_ok(self, job):
         """Measured smoke-gate speeds replace the duration priors of the real jobs."""

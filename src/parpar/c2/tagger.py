@@ -24,6 +24,10 @@ def seed_all(seed):
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
+    # cheap determinism only (no torch.use_deterministic_algorithms: ~4x slower in Task 10); atomics in the backward
+    # still make GPU runs not bit-identical, so every session logs the sha256 of its spans (assemble.spans_hash)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
 
 def encode(tok, item, lang, max_len, with_labels=True):
@@ -194,6 +198,8 @@ def run(scfg, tname, seed, fold, root, smoke=False):
 
     tr, dv, te = enc(tr_raw), enc(dv_raw), enc(test)
     lr = float(tcfg.get("lr", 2e-5))
+    # files stay keyed by the draw seed (pairing rule); s5 trains with seed + offset for the explicit noise rerun
+    seed_draw, seed = seed, seed + int(tcfg.get("train_seed_offset", 0))
     model, info = train_once(tcfg, seed, tr, dv, tok, device, lr, smoke)
     retried = False
     if not smoke and info["inner_dev_f1"] < tcfg.get("collapse_f1", 0.2):  # collapsed (e.g. all-O): retry once, lr / 2
@@ -205,9 +211,10 @@ def run(scfg, tname, seed, fold, root, smoke=False):
         info2["first_attempt"] = info
         info, retried = info2, True
     pred = predict(model, te, 32, tok.pad_token_id, device, info["fp16"])
-    info.update(retried=retried, elapsed_s=time.time() - t0, hf=tcfg["hf"], seed=seed, fold=fold, n_test=len(te),
+    info.update(retried=retried, elapsed_s=time.time() - t0, hf=tcfg["hf"], seed=seed_draw, train_seed=seed, fold=fold,
+                n_test=len(te),
                 collapsed=info["inner_dev_f1"] < tcfg.get("collapse_f1", 0.2))
-    f = root / "tagger" / tname / f"seed{seed}" / ("smoke.json" if smoke else f"fold{fold}.json")
+    f = root / "tagger" / tname / f"seed{seed_draw}" / ("smoke.json" if smoke else f"fold{fold}.json")
     tmp = f.with_suffix(".json.tmp")
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_text(json.dumps({"meta": info, "pred": pred}, ensure_ascii=False), encoding="utf-8")

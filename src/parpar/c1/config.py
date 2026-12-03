@@ -16,9 +16,10 @@ F1 = "f1_zs_simfilter"                                              # z3 greedy,
 HINT_ARMS = {H1: "local", H2: "meaning"}
 C_POOL_ARMS = (C2, C8, C3)
 # C2 arms (see cycles.md C2): z3 decoding (zero-shot prompt with the span hint + hard ban) with the span taken from an
-# encoder tagger (out-of-fold), the train-fold lexicon then the tagger, or the gold [[ ]] marks (oracle); and QLoRA-SFT
+# encoder tagger (out-of-fold), an ORACLE lexicon of the other gold annotations then the tagger (oracle_lex_tagger:
+# upper bound like ban_gold, never a system), or the gold [[ ]] marks (oracle); and QLoRA-SFT
 # decoding (plain zero-shot prompt as trained, no hint) without and with the tagger-span ban. Span files: cfg["span_files"].
-BAN_TAGGER, BAN_LEX, BAN_GOLD, BAN_MDEB = "ban_tagger", "ban_lex_tagger", "ban_gold", "ban_tagger_mdeb"
+BAN_TAGGER, BAN_LEX, BAN_GOLD, BAN_MDEB = "ban_tagger", "oracle_lex_tagger", "ban_gold", "ban_tagger_mdeb"
 SFT_ZS, SFT_BAN = "sft_zs", "sft_ban_tagger"
 HINT_BAN_ARMS = (BAN_TAGGER, BAN_LEX, BAN_GOLD, BAN_MDEB)   # prompt with "Idiom to remove: <span>" + ban, like z3
 SFT_ARMS = (SFT_ZS, SFT_BAN)

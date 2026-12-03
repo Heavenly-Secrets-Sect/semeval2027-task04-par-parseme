@@ -2,7 +2,7 @@
  "id": "c2_s5",
  "cycle": "C2",
  "session": 5,
- "_note": "s5: rerun of the expected best arm (Qwen2.5-7B ban_tagger, XLM-R tagger retrained from scratch: run-to-run noise) + mDeBERTa-v3-base tagger as a second encoder (ban_tagger_mdeb); z3 control again",
+ "_note": "s5: explicit noise rerun: XLM-R tagger retrained with DIFFERENT training seeds (draw seed + 1000; files keyed by draw seed) and Qwen2.5-7B ban_tagger decoded again; + mDeBERTa-v3-base tagger (ban_tagger_mdeb); z3 control again",
  "draws": [
   42,
   123,
@@ -28,7 +28,8 @@
    "inner_dev": 0.1,
    "collapse_f1": 0.2,
    "est_s": 480,
-   "optional": false
+   "optional": false,
+   "train_seed_offset": 1000
   },
   "mdeb": {
    "hf": "microsoft/mdeberta-v3-base",
@@ -76,7 +77,7 @@
  },
  "span_arms": {
   "ban_tagger": "xlmr",
-  "ban_lex_tagger": "xlmr+lex",
+  "oracle_lex_tagger": "xlmr+lex",
   "ban_tagger_mdeb": "mdeb",
   "sft_ban_tagger": "xlmr"
  },

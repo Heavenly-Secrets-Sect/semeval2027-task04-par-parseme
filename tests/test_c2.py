@@ -191,7 +191,7 @@ class Plan(unittest.TestCase):
         self.assertIn("dec_qwen7b_d42_sh1", sc.after)
         self.assertLess(ids.index("score_d42"), ids.index("tag_xlmr_s123_f0"))  # draw-major: draw 42 finishes first
         self.assertEqual(len([j for j in jobs if j.kind == "tag:xlmr"]), 15)
-        self.assertEqual(s["families"]["qwen7b"]["arms"], ["z3_zs_ban", "ban_tagger", "ban_lex_tagger", "ban_gold"])
+        self.assertEqual(s["families"]["qwen7b"]["arms"], ["z3_zs_ban", "ban_tagger", "oracle_lex_tagger", "ban_gold"])
         self.assertEqual(len(plan.build(s, smoke_only=True)), 3)
 
     def test_sft_sessions_pair_seed_with_draw(self):
@@ -408,6 +408,164 @@ class Prefetch(unittest.TestCase):
         got = wanted_files(["config.json", "model.safetensors", "pytorch_model.bin", "2_Dense/pytorch_model.bin",
                             "onnx/model.onnx", "original/consolidated.pth", "tokenizer.json"])
         self.assertEqual(got, ["config.json", "model.safetensors", "2_Dense/pytorch_model.bin", "tokenizer.json"])
+
+
+class ReviewFixes(unittest.TestCase):
+    def test_oracle_lexicon_named_and_listed_as_oracle(self):
+        self.assertEqual(config.BAN_LEX, "oracle_lex_tagger")
+        self.assertIn("oracle_lex_tagger", summary.ORACLE_ARMS); self.assertIn("ban_gold", summary.ORACLE_ARMS)
+
+    def test_s3_llama_waits_for_all_14b_jobs(self):
+        s = plan.load(CONF / "c2_s3.json")
+        jobs = {j.id: j for j in plan.build(s)}
+        for jid in ("gate_llama8b", "dec_llama8b_d42_sh0"):
+            self.assertIn("gate_qwen14b", jobs[jid].after)
+            self.assertIn("dec_qwen14b_d2024_sh1", jobs[jid].after)
+        self.assertNotIn("gate_llama8b", jobs["dec_qwen14b_d42_sh0"].after)
+
+    def test_same_session_reference_and_fallback_rules(self):
+        for k in (3, 4, 8):
+            s = plan.load(CONF / f"c2_s{k}.json")
+            self.assertEqual(s["families"]["qwen7b_ref"]["arms"], ["ban_tagger"])
+        s4 = plan.load(CONF / "c2_s4.json")
+        self.assertTrue(s4["families"]["aya8b"]["skip_if_fallback"])
+        self.assertEqual(s4["stop_session_if_fallback"], ["gate_aya8b"])
+        s5 = plan.load(CONF / "c2_s5.json")
+        self.assertEqual(s5["taggers"]["xlmr"]["train_seed_offset"], 1000)  # explicit noise rerun: other seed
+        for k in (1, 3, 4, 8):
+            self.assertNotIn("train_seed_offset", plan.load(CONF / f"c2_s{k}.json")["taggers"]["xlmr"])
+
+    def test_gptoss_guarded(self):
+        s8 = plan.load(CONF / "c2_s8.json")
+        g = s8["families"]["gptoss20b"]
+        self.assertTrue(all(c["require_quantized"] for c in g["candidates"]))
+        self.assertEqual(g["candidates"][0]["dtype"], "float16")
+        gate = next(j for j in plan.build(s8) if j.id == "gate_gptoss20b")
+        self.assertEqual(gate.max_s, 2400)
+
+    def test_check_quantized_on_gpu(self):
+        class Dev:
+            def __init__(self, t): self.type = t
+        class P:
+            def __init__(self, t): self.device = Dev(t)
+        class M:
+            def __init__(self, names, dev="cuda", dmap=None):
+                self.names, self.dev, self.hf_device_map = names, dev, dmap or {"": 0}
+            def parameters(self): return [P(self.dev) for _ in self.names]
+            def buffers(self): return []
+            def named_parameters(self): return [(n, P(self.dev)) for n in self.names]
+            def named_buffers(self): return []
+        llm.check_quantized_on_gpu(M(["mlp.experts.gate_up_proj_blocks", "attn.q.weight"]))
+        with self.assertRaises(RuntimeError):
+            llm.check_quantized_on_gpu(M(["mlp.experts.gate_up_proj", "attn.q.weight"]))  # dequantised
+        with self.assertRaises(RuntimeError):
+            llm.check_quantized_on_gpu(M(["x_blocks"], dmap={"a": 0, "b": "cpu"}))       # offloaded
+
+    def test_spans_hash_is_canonical(self):
+        a = {"FR|1": {"span": "x", "forms": ["x"], "source": "tagger"}, "HE|2": {"span": "y", "forms": [], "source": "t"}}
+        b = dict(reversed(list(a.items())))
+        self.assertEqual(assemble.spans_hash(a), assemble.spans_hash(b))
+        self.assertNotEqual(assemble.spans_hash(a), assemble.spans_hash({**a, "FR|1": {"span": "x", "forms": ["z"]}}))
+
+    def test_generator_compared_with_same_session_reference_and_oracle_table(self):
+        with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t3:
+            for s in (42, 123):
+                for l in LANGS13:
+                    v = [50 + (i % 5) for i in range(10)]
+                    _cell(t1, s, "qwen2.5-7b", "z3_zs_ban", l, v)
+                    _cell(t1, s, "qwen2.5-7b", "ban_tagger", l, v)
+                    _cell(t1, s, "qwen2.5-7b", "oracle_lex_tagger", l, [x + 1 for x in v])
+                    _cell(t3, s, "qwen2.5-7b", "ban_tagger", l, [x + 1 for x in v])
+                    _cell(t3, s, "qwen2.5-14b", "ban_tagger", l, [x + 3 for x in v])
+            r = summary.summarize([("s1", t1), ("s3", t3)], reps=100)
+            self.assertIn("s3:qwen2.5-14b:ban_tagger vs s3:qwen2.5-7b:ban_tagger", r["comparisons"])
+            self.assertAlmostEqual(r["decisions"]["d_generator"]["s3:qwen2.5-14b:ban_tagger"]["diff"], 2.0)
+            md = summary.to_markdown(r)
+            head, orc = md.split("## ORACLE")[0], md.split("## ORACLE")[1].split("## Paired")[0]
+            self.assertNotIn("oracle_lex_tagger", head)  # never in the system rows
+            self.assertIn("oracle_lex_tagger", orc)
+
+    def test_run_script_term_and_cache(self):
+        sh = (ROOT / "run_kaggle.sh").read_text()
+        self.assertIn('wait "$DRV"', sh); self.assertIn("trap on_term TERM INT", sh)
+        self.assertIn("HF_HOME:-/kaggle/temp/hf", sh); self.assertIn('HF_HUB_CACHE="$HF_HOME/hub"', sh)
+
+
+def _fake_driver(fail=(), dur=0.05, hang=()):
+    import subprocess
+    from parpar.c2 import driver
+
+    class F(driver.Driver):
+        zips = 0
+
+        def prefetch(self, repo): return True
+        def run_hook(self, job): pass
+        def summary(self, reps=2000): pass
+
+        def zip_partial(self, force=False):
+            F.zips += 1
+
+        def launch(self, job, gpus):
+            st = self.state[job.id]
+            rc = 1 if job.id in fail else 0
+            if job.candidates and rc == 0:
+                (self.root / "chosen").mkdir(parents=True, exist_ok=True)
+                (self.root / "chosen" / f"{job.gate}.json").write_text(json.dumps({"spec": job.candidates[st["cand"]]}))
+            d = 30 if job.id in hang else dur
+            lf = open(self.root / "logs" / f"{job.id}.log", "a")
+            p = subprocess.Popen([sys.executable, "-c", f"import time,sys; time.sleep({d}); sys.exit({rc})"], stdout=lf,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+            self.running[job.id] = (p, time.time(), gpus, lf)
+            st.update(status="running")
+    return F
+
+
+class DriverLoop(unittest.TestCase):
+    def _run(self, cfg, **kw):
+        from parpar.c2 import driver
+        F = _fake_driver(**kw)
+        old_n, old_sleep = driver.n_gpus, driver.time.sleep
+        driver.n_gpus = lambda: 2
+        driver.time.sleep = lambda s: old_sleep(0.01)
+        env = dict(os.environ)
+        try:
+            os.environ.update(SESSION_T0=str(time.time()), HARD_STOP=str(time.time() + 3600))
+            with tempfile.TemporaryDirectory() as t:
+                d = F(plan.load(CONF / cfg), CONF / cfg, Path(t) / "c2", t, None)
+                rc = d.run()
+                return d, rc, F.zips
+        finally:
+            driver.n_gpus, driver.time.sleep = old_n, old_sleep
+            os.environ.clear(); os.environ.update(env)
+
+    def test_partial_zip_after_every_job(self):
+        d, rc, zips = self._run("c2_s2.json")
+        self.assertEqual(rc, 0)
+        n_jobs = sum(1 for v in d.state.values() if v["status"] == "ok")
+        self.assertGreaterEqual(zips, n_jobs)
+
+    def test_gate_time_limit_then_graceful_stop(self):
+        d, rc, _ = self._run("c2_s8.json", hang=("gate_gptoss20b",))
+        self.assertEqual(rc, 0)
+        self.assertEqual(d.state["gate_gptoss20b"]["status"], "failed")
+        self.assertEqual(d.state["gate_gptoss20b"]["cand"], 1)  # both candidates tried
+        self.assertTrue(all(v["status"] in ("ok", "failed", "skipped") for v in d.state.values()))
+
+    def setUp(self):
+        from parpar.c2 import plan as pl
+        self._orig_build = pl.build
+
+        def build(scfg, smoke_only=False):  # time limit of 0.3 s instead of 2400 s for the test
+            js = self._orig_build(scfg, smoke_only)
+            for j in js:
+                if j.max_s:
+                    j.max_s = 0.3
+            return js
+        pl.build = build
+
+    def tearDown(self):
+        from parpar.c2 import plan as pl
+        pl.build = self._orig_build
 
 
 class DriverDeadline(unittest.TestCase):

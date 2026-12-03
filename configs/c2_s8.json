@@ -32,8 +32,46 @@
   }
  },
  "families": {
+  "qwen7b_ref": {
+   "candidates": [
+    {
+     "name": "qwen2.5-7b",
+     "hf": "Qwen/Qwen2.5-7B-Instruct",
+     "quant": "4bit",
+     "note": "same-span reference for the generator comparison (rule d)"
+    }
+   ],
+   "arms": [
+    "ban_tagger"
+   ],
+   "est_s": 500,
+   "gate_est_s": 600,
+   "gen_batch": 8,
+   "max_new_tokens": 96,
+   "gpus": 1,
+   "shards": 2,
+   "optional": false
+  },
   "gptoss20b": {
    "candidates": [
+    {
+     "name": "gpt-oss-20b",
+     "hf": "openai/gpt-oss-20b",
+     "quant": "none",
+     "dtype": "float16",
+     "device_map": "auto",
+     "max_memory": {
+      "0": "13GiB",
+      "1": "13GiB"
+     },
+     "chat_kwargs": {
+      "reasoning_effort": "low"
+     },
+     "final_channel": true,
+     "note": "MXFP4 experts kept quantised, rest fp16 (T4 has no native bf16)",
+     "probe_tokens": 300,
+     "require_quantized": true
+    },
     {
      "name": "gpt-oss-20b",
      "hf": "openai/gpt-oss-20b",
@@ -48,25 +86,27 @@
       "reasoning_effort": "low"
      },
      "final_channel": true,
-     "note": "apache-2.0; MXFP4 experts; T4 support unverified: smoke-gated, skipped gracefully",
-     "probe_tokens": 300
+     "note": "second try: checkpoint dtype (bf16 non-expert weights)",
+     "probe_tokens": 300,
+     "require_quantized": true
     }
    ],
    "arms": [
     "ban_tagger"
    ],
-   "est_s": 5400,
+   "est_s": 5000,
    "gate_est_s": 1800,
    "gen_batch": 4,
    "max_new_tokens": 512,
    "gpus": 2,
    "shards": 1,
-   "optional": true
+   "optional": true,
+   "gate_timeout_s": 2400
   }
  },
  "span_arms": {
   "ban_tagger": "xlmr",
-  "ban_lex_tagger": "xlmr+lex",
+  "oracle_lex_tagger": "xlmr+lex",
   "ban_tagger_mdeb": "mdeb",
   "sft_ban_tagger": "xlmr"
  },

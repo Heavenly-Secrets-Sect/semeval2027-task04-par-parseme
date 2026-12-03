@@ -36,7 +36,15 @@ finish() {
   exit "$rc"
 }
 trap finish EXIT
-trap 'echo "!!!!!! TERM/INT received by run_kaggle.sh: zipping what exists" >&2; exit 143' TERM INT
+on_term() {  # forward to the driver (it kills its job groups and writes the partial zip), wait at most 60 s, then zip
+  echo "!!!!!! TERM/INT received by run_kaggle.sh: stopping the driver and zipping what exists" >&2
+  if [ -n "${DRV:-}" ]; then
+    kill -TERM "$DRV" 2>/dev/null || true
+    for _ in $(seq 60); do kill -0 "$DRV" 2>/dev/null || break; sleep 1; done
+  fi
+  exit 143
+}
+trap on_term TERM INT
 
 # c1_smoke may run without a GPU only when ALLOW_NO_GPU=1 (local check on a tiny model); everything else needs one.
 if ! nvidia-smi -L 2>/dev/null | grep -q GPU; then
@@ -303,6 +311,11 @@ case "$STAGE" in
     # HF_TOKEN (if injected by the bot) is read once by the driver for gated downloads and never passed to a job.
     CFG="configs/c2_s${SESSION}.json"
     [ -f "$REPO_DIR/$CFG" ] || { echo "c2: no config $CFG" >&2; exit 3; }
+    # Hugging Face cache on the large scratch disk, outside $WORK (never zipped); the driver deletes big snapshots
+    # as soon as no pending job needs them
+    if [ -d /kaggle/temp ]; then export HF_HOME="${HF_HOME:-/kaggle/temp/hf}"; fi
+    if [ -n "${HF_HOME:-}" ]; then export HF_HUB_CACHE="$HF_HOME/hub"; mkdir -p "$HF_HUB_CACHE"; fi
+    echo "== HF cache: ${HF_HUB_CACHE:-default}; free disk: $(df -h "${HF_HOME:-$HOME}" 2>/dev/null | tail -1)"
     get_data
     if [ "${SKIP_PIP:-0}" != "1" ]; then
       $PY -m pip install -q -U "transformers>=4.56" accelerate "bitsandbytes>=0.45" peft sentence-transformers \
@@ -310,7 +323,16 @@ case "$STAGE" in
       $PY -m pip install -q lingua-language-detector || echo "lingua unavailable: trying langid" >&2
       $PY -m pip install -q langid || echo "langid unavailable: language-ID may fall back to the script check" >&2
       $PY -m pip install -q protobuf sentencepiece || echo "WARN protobuf/sentencepiece install failed (mDeBERTa tokenizer)" >&2
-      if grep -q gpt-oss "$REPO_DIR/$CFG"; then $PY -m pip install -q kernels || echo "WARN kernels for MXFP4 not installed: gpt-oss may not load (gate decides)" >&2; fi
+      # gpt-oss MXFP4 needs triton>=3.4 + kernels, else transformers dequantises to bf16 (~40 GB): s8 only; the gate
+      # then asserts the experts are still quantised and on GPU, and the session stops gracefully otherwise
+      if grep -q gpt-oss "$REPO_DIR/$CFG"; then
+        TRV=$($PY -c "import triton; print(triton.__version__)" 2>/dev/null || echo "")
+        $PY -m pip install -q kernels "triton>=3.4" || echo "WARN kernels/triton>=3.4 not installed: gpt-oss will be skipped by its gate" >&2
+        if ! $PY -c "import torch; (torch.ones(2, device='cuda') * 2).sum().item()" >/dev/null 2>&1; then
+          echo "!!!!!! torch broken after the triton upgrade: restoring triton ${TRV:-?} (gpt-oss gate will then skip)" >&2
+          [ -n "$TRV" ] && $PY -m pip install -q "triton==$TRV" || true
+        fi
+      fi
       $PY -m spacy download ja_core_news_sm
     fi
     cd "$REPO_DIR"
@@ -320,8 +342,12 @@ case "$STAGE" in
     [ "$TL" -gt 900 ] || { echo "c2: no time left after setup (${TL}s)" >&2; exit 4; }
     echo "== c2 driver: timeout ${TL}s (HARD_STOP + 30 min), config $CFG"
     rc=0
+    # background + wait: a TERM to this script interrupts `wait` at once and on_term forwards it to the driver
     timeout --signal=TERM --kill-after=300 "$TL" $PY -m parpar c2 run --config "$CFG" --root "$WORK/c2" --work "$WORK" \
-      --partial "$OUT/${STAGE}_s${SESSION}_partial.zip" ${SMOKE[@]+"${SMOKE[@]}"} || rc=$?
+      --partial "$OUT/${STAGE}_s${SESSION}_partial.zip" ${SMOKE[@]+"${SMOKE[@]}"} &
+    DRV=$!
+    wait "$DRV" || rc=$?
+    DRV=""
     unset HF_TOKEN HUGGING_FACE_HUB_TOKEN || true
     [ "$rc" -eq 124 ] && echo "!!!!!! c2 driver hit the outer timeout (HARD_STOP + 30 min)" >&2
     echo "== c2 driver exit $rc"

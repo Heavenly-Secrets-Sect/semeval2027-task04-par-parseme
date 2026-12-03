@@ -2,7 +2,7 @@
  "id": "c2_s4",
  "cycle": "C2",
  "session": 4,
- "_note": "s4: multilingual generator Aya-Expanse-8B (gated; fallback Qwen2.5-7B, logged loudly), zero-shot z3 (own LLM span) + ban_tagger (XLM-R spans retrained here)",
+ "_note": "s4: multilingual generator Aya-Expanse-8B (gated; fallback Qwen2.5-7B, logged loudly), zero-shot z3 (own LLM span) + ban_tagger (XLM-R spans retrained here). Same-session Qwen2.5-7B ban_tagger reference for rule (d). If Aya falls back to Qwen2.5-7B the session stops gracefully (its arms would duplicate s1).",
  "draws": [
   42,
   123,
@@ -32,6 +32,26 @@
   }
  },
  "families": {
+  "qwen7b_ref": {
+   "candidates": [
+    {
+     "name": "qwen2.5-7b",
+     "hf": "Qwen/Qwen2.5-7B-Instruct",
+     "quant": "4bit",
+     "note": "same-span reference for the generator comparison (rule d)"
+    }
+   ],
+   "arms": [
+    "ban_tagger"
+   ],
+   "est_s": 500,
+   "gate_est_s": 600,
+   "gen_batch": 8,
+   "max_new_tokens": 96,
+   "gpus": 1,
+   "shards": 2,
+   "optional": false
+  },
   "aya8b": {
    "candidates": [
     {
@@ -57,15 +77,19 @@
    "max_new_tokens": 96,
    "gpus": 1,
    "shards": 2,
-   "optional": true
+   "optional": true,
+   "skip_if_fallback": true
   }
  },
  "span_arms": {
   "ban_tagger": "xlmr",
-  "ban_lex_tagger": "xlmr+lex",
+  "oracle_lex_tagger": "xlmr+lex",
   "ban_tagger_mdeb": "mdeb",
   "sft_ban_tagger": "xlmr"
  },
  "sft": null,
- "rescore_org": false
+ "rescore_org": false,
+ "stop_session_if_fallback": [
+  "gate_aya8b"
+ ]
 }

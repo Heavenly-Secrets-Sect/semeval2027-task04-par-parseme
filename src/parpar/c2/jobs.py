@@ -128,6 +128,10 @@ def decode(scfg, root, family, draw, shard):
     if not ch:
         print(f"[decode] no chosen model for {family} (gate did not pass)", flush=True)
         return 9
+    if ch.get("fallback") and fam.get("skip_if_fallback"):
+        print(f"[decode] !!!!!! {family} fell back to {ch['spec']['hf']}: its arms would duplicate another session; "
+              f"skipped", flush=True)
+        return 0
     cfg = c1cfg(scfg, root, fam, ch["spec"], draw, fam["arms"])
     missing = [a for a, f in cfg["span_files"].items() if not Path(f).exists()]
     if missing:  # tagger spans of this seed not available: run the other arms, report loudly
