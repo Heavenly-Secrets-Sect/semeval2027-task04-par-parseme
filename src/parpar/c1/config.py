@@ -9,8 +9,14 @@ RERANK_ARMS = (A4, A4_NOBT, A4_NODIV)
 # C1b arms (see cycles.md C1b): a repaired few-shot prompt and a zero-shot base for ban and rerank
 A2B, Z3, Z4, Z4_NODIV = "a2b_fewshot_fixed", "z3_zs_ban", "z4_zs_rerank", "z4_nodiv"
 Z_RERANK_ARMS = (Z4, Z4_NODIV)
-ZERO_SHOT_ARMS = (A1, Z3, Z4, Z4_NODIV)
-SPAN_ARMS = (A3, A4, A4_NOBT, A4_NODIV, Z3, Z4, Z4_NODIV)  # arms that need the extracted idiom span
+# C1c arms (see cycles.md C1c): language-specific prompts, more candidates, meaning-preservation filter. All zero-shot + ban.
+H1, H2 = "h1_hint_local", "h2_meaning_guide"                       # prompt variants (hints.py), greedy under the ban
+C2, C8, C3 = "c2_n4_rerank", "c1_n8_rerank", "c3_n8_simfilter"      # share ONE pool of greedy + n sampled, owned by C8
+F1 = "f1_zs_simfilter"                                              # z3 greedy, resample only when the filter rejects it
+HINT_ARMS = {H1: "local", H2: "meaning"}
+C_POOL_ARMS = (C2, C8, C3)
+ZERO_SHOT_ARMS = (A1, Z3, Z4, Z4_NODIV, H1, H2, C2, C8, C3, F1)
+SPAN_ARMS = (A3, A4, A4_NOBT, A4_NODIV, Z3, Z4, Z4_NODIV, H1, H2, C2, C8, C3, F1)  # arms that need the extracted idiom span
 
 DEFAULTS = {
     "id": "c1", "cycle": "C1", "seed": 42, "split": "train", "langs": LANGS13, "n_per_lang": 50,
@@ -22,6 +28,13 @@ DEFAULTS = {
     "rerank": {"sim_floor": 0.70, "bt_floor": 0.0, "w_sim": 0.5, "w_bt": 0.3, "w_div": 0.2},
     "steering": {"enabled": False, "layer_frac": 0.5, "alphas": [0.1, 0.25, 0.5, 1.0],
                  "pairs_per_lang": 6, "warn_alpha": 0.5, "degeneration_pp": 10},
+    "arm_langs": {},  # C1c: arm -> languages it is run on (default: all of "langs")
+    "weak_langs": [],  # C1c: languages the per-arm "weak mean" is taken over
+    "mp": {"enabled": False, "embedder": "intfloat/multilingual-e5-base", "prefix": "query: ",
+           "fallback_embedder": "sentence-transformers/LaBSE", "percentile": 10, "neg_percentile": 90,
+           "floor": 0.5, "cap": 0.95, "min_refs": 15, "max_items": 100, "exclude_seeds": [42, 123, 2024],
+           "threshold_file": ""},  # meaning-preservation filter: threshold chosen on TRAIN only (c1c/mp.py)
+    "judge_enabled": True,  # C1c: False = no judge phase (the shell script skips it)
     "bt": {"enabled": True},  # back-translation verifier (C1b: off, AUC 0.56 in C1)
     "shard_by": "model",  # "lang": the two GPU processes split the languages (one generator per process)
     "shot_filter": {"clean_only": False},  # C1b a2b: keep only shots whose reference removes the idiom
@@ -75,3 +88,9 @@ def family(hf):
         if key in h:
             return fam
     return h.split("/")[-1]
+
+
+def arm_langs(cfg, arm):
+    """Languages an arm is run on (C1c restricts the prompt/pool arms to the weak languages)."""
+    allowed = cfg.get("arm_langs", {}).get(arm)
+    return [l for l in cfg["langs"] if allowed is None or l in allowed]

@@ -94,10 +94,17 @@ class Chat:
             k = n if sample else 1
             return [texts[j * k:(j + 1) * k] for j in range(len(convs))]
         except torch.cuda.OutOfMemoryError:
-            if len(convs) == 1:
-                raise
             torch.cuda.empty_cache()
+            if len(convs) == 1:
+                if sample and n > 1:  # one sentence still too big: split the number of sampled candidates
+                    n1 = n // 2
+                    print(f"[llm] OOM with 1 sentence x {n} samples; retrying as {n1} + {n - n1}", flush=True)
+                    a = self._gen_batch(convs, bans, mnt, sample, n1, temperature, top_p, seed)
+                    b = self._gen_batch(convs, bans, mnt, sample, n - n1, temperature, top_p, seed + 7919)
+                    return [a[0] + b[0]]
+                raise  # nothing left to halve: fail loudly (the shell script retries the seed with smaller batches)
             h = len(convs) // 2
+            print(f"[llm] OOM with batch {len(convs)}; halving", flush=True)
             return (self._gen_batch(convs[:h], bans[:h] if bans else None, mnt, sample, n, temperature, top_p, seed)
                     + self._gen_batch(convs[h:], bans[h:] if bans else None, mnt, sample, n, temperature, top_p, seed + h))
 

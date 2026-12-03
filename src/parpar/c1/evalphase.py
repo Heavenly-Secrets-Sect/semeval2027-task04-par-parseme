@@ -44,6 +44,11 @@ def score_phase(cfg, out):
     out = Path(out)
     lids = [LangID(b) for b in cfg["lid"]]
     emb = Embedder(cfg["embedder"])
+    mp_emb, taus = None, {}
+    if cfg["mp"]["enabled"]:  # C1c: meaning-preservation similarity of every arm, threshold chosen on train only
+        from ..c1c import mp
+        mp_emb, mp_name = mp.load_embedder(cfg)
+        taus = mp.get_thresholds(cfg, mp_emb, mp_name)
     rows = []
     for md, arm, lang in _gens(out):
         d = md / arm / lang
@@ -67,6 +72,11 @@ def score_phase(cfg, out):
                "sim_to_src": _mean(sims), "elapsed_s": meta["elapsed_s"],
                "gold_sha": "h" + hashlib.sha256(gold_sub.read_bytes()).hexdigest()[:10]}
         gold_sub.unlink()
+        msims = None
+        if mp_emb is not None:
+            tau = taus[lang]["tau"]
+            msims = mp_emb.cos(srcs, preds)
+            row.update(mp_sim_to_src=_mean(msims), mp_tau=tau, mp_below_tau=sum(m < tau for m in msims) / len(msims))
         for li in lids:
             row[f"wrong_lang_{li.requested}"] = sum(li.wrong(p, lang) for p in preds) / len(preds)
             row[f"src_wrong_lang_{li.requested}"] = sum(li.wrong(s, lang) for s in srcs) / len(srcs)
@@ -84,7 +94,7 @@ def score_phase(cfg, out):
         if per and "fallback" in per[0]:
             row["fallback_rate"] = sum(p["fallback"] for p in per) / len(per)
             row["n_pass_mean"] = _mean([p["n_pass"] for p in per])
-        data.write_json(d / "persent.json", {"gate": gate, "sim": sims, "bert": off["per_sentence"],
+        data.write_json(d / "persent.json", {"gate": gate, "sim": sims, "mp": msims, "bert": off["per_sentence"],
                                              "sids": [it["source_sent_id"] for it in items]})
         data.write_json(d / "score_row.json", row)
         rows.append(row)

@@ -11,3 +11,4 @@ jsonschema
 # C1 stage (installed by run_kaggle.sh on Kaggle): sentence-transformers accelerate bitsandbytes>=0.45 huggingface_hub fasttext-wheel transformers>=4.51
 sentence-transformers
 huggingface_hub
+# C1c stage (installed by run_kaggle.sh on Kaggle, both optional, the code falls back lingua -> langid -> script check): lingua-language-detector langid

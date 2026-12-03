@@ -112,6 +112,36 @@ def cmd_c1b(a):
     return 0
 
 
+def cmd_c1c(a):
+    from .c1 import config
+    from .c1c import driver, mp, summary
+    cfg = config.load(a.config, json.loads(a.set) if a.set else None)
+    seeds = [int(x) for x in a.seeds.split()] if a.seeds else [a.seed]
+    if a.action == "override":
+        print(json.dumps(driver.override(cfg, a.seed, json.loads(a.extra) if a.extra else None)))
+    elif a.action == "thresholds":  # meaning-filter threshold per language, chosen on TRAIN only; cached in mp.threshold_file
+        emb, name = mp.load_embedder(cfg)
+        t = mp.get_thresholds(cfg, emb, name)
+        print(f"[mp] embedder {name}; tau per language: " + " ".join(f"{l}={t[l]['tau']:.3f}" for l in cfg["langs"]))
+        print(json.dumps({l: {k: (round(v, 3) if isinstance(v, float) else v) for k, v in t[l].items()} for l in cfg["langs"]}))
+    elif a.action == "smoke-check":
+        probs = driver.smoke_check(cfg, a.out)
+        print("\n".join(probs) if probs else "SMOKE OK")
+        return 1 if probs else 0
+    elif a.action == "check":
+        comp = driver.completeness(a.root, cfg, seeds)
+        for sd, c in comp.items():
+            print(f"seed {sd}: {c['status']} ({c['n_found']}/{c['n_expected']})"
+                  + (f" missing {', '.join(c['missing'][:8])}" if c["missing"] else ""))
+        if any(c["status"] == "incomplete" for c in comp.values()):
+            return 6
+        return 8 if any(c["status"] == "not_started" for c in comp.values()) else 0
+    elif a.action == "summary":
+        res = summary.write(a.root, cfg, seeds, a.out, a.reps)
+        print(summary.to_markdown(res))
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="parpar")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -147,5 +177,13 @@ def main(argv=None):
     b.add_argument("--shard-by", default="lang", dest="shard_by"); b.add_argument("--model")
     b.add_argument("--reps", type=int, default=2000)
     b.set_defaults(f=cmd_c1b)
+    c3 = sub.add_parser("c1c", help="C1c night stage helpers (override, thresholds, smoke check, completeness, summary)")
+    c3.add_argument("action", choices=["override", "thresholds", "smoke-check", "check", "summary"])
+    c3.add_argument("--config", default="configs/c1c_s1.json")
+    c3.add_argument("--set"); c3.add_argument("--extra")
+    c3.add_argument("--out", default="outputs/c1c"); c3.add_argument("--root", default="outputs/c1c")
+    c3.add_argument("--seed", type=int, default=42); c3.add_argument("--seeds", help="space-separated seeds")
+    c3.add_argument("--reps", type=int, default=2000)
+    c3.set_defaults(f=cmd_c1c)
     a = p.parse_args(argv)
     return a.f(a)

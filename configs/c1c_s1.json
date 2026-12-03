@@ -1,0 +1,38 @@
+{
+  "id": "c1c_s1",
+  "cycle": "C1c",
+  "seed": 42,
+  "n_per_lang": 25,
+  "n_shots": 5,
+  "n_candidates": 8,
+  "max_new_tokens": 96,
+  "gen_batch": 8,
+  "cand_batch": 2,
+  "arms": ["z3_zs_ban", "h1_hint_local", "h2_meaning_guide", "c2_n4_rerank", "c1_n8_rerank", "c3_n8_simfilter"],
+  "arm_langs": {
+    "h1_hint_local": ["HE", "RO", "FR"],
+    "h2_meaning_guide": ["HE", "RO", "FR"],
+    "c2_n4_rerank": ["HE", "RO", "FR"],
+    "c1_n8_rerank": ["HE", "RO", "FR"],
+    "c3_n8_simfilter": ["HE", "RO", "FR"]
+  },
+  "weak_langs": ["HE", "RO", "FR"],
+  "c2_n_samples": 4,
+  "bt": {"enabled": false},
+  "mp": {"enabled": true, "threshold_file": ""},
+  "judge_enabled": false,
+  "judge_flags": false,
+  "calib": {"enabled": false},
+  "embedder": "sentence-transformers/LaBSE",
+  "lid": ["lingua", "langid"],
+  "idiom_source": "llm",
+  "steering": {"enabled": false},
+  "models": [
+    {"name": "qwen2.5-7b", "hf": "Qwen/Qwen2.5-7B-Instruct", "quant": "4bit", "note": "ungated, apache-2.0; same generator as C1/C1b"}
+  ],
+  "generator_candidates": [
+    {"name": "qwen2.5-7b", "hf": "Qwen/Qwen2.5-7B-Instruct", "quant": "4bit", "note": "same generator as C1/C1b"}
+  ],
+  "judges": [],
+  "_note": "C1c session 1: control z3 (all 13 languages) vs language-specific prompts (h1 local-language instruction, h2 meaning-first English guidance) and more candidates (c2 = greedy + first 4 of the pool, c1_n8 = greedy + 8, c3 = n8 pool with the meaning filter), weak languages only, all with the hard ban. Same sentences per seed for every arm. Seeds 42/123/2024 each draw their own 25 sentences per language (seed 42 = C1 sample)."
+}

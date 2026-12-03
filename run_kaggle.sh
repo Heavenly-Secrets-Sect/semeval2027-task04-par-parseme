@@ -9,8 +9,8 @@ WORK="${CI_WORK_DIR:-/kaggle/temp/work}"
 mkdir -p "$OUT" "$WORK"
 # keep everything the session prints, and on ANY failure leave a zip with it (the first bake-off died with exit 4 and no artifact)
 exec > >(tee -a "$WORK/session.log") 2>&1
-# c1b_night keeps a rolling partial zip named like the final one; on failure it is replaced by the FAILED zip (one zip only)
-trap 'rc=$?; if [ $rc -ne 0 ]; then [ "$STAGE" = "c1b_night" ] && rm -f "$OUT/${STAGE}_s${SESSION}.zip"; if ! ls "$OUT"/*.zip >/dev/null 2>&1; then ( cd "$WORK" && zip -qr "$OUT/${STAGE}_s${SESSION}_FAILED.zip" . -x "sharedtask-data/*" "par-parseme/*" ) || true; fi; fi' EXIT
+# c1b_night and c1c_night keep a rolling partial zip named like the final one; on failure it is replaced by the FAILED zip (one zip only)
+trap 'rc=$?; if [ $rc -ne 0 ]; then case "$STAGE" in c1b_night|c1c_night) rm -f "$OUT/${STAGE}_s${SESSION}.zip" ;; esac; if ! ls "$OUT"/*.zip >/dev/null 2>&1; then ( cd "$WORK" && zip -qr "$OUT/${STAGE}_s${SESSION}_FAILED.zip" . -x "sharedtask-data/*" "par-parseme/*" ) || true; fi; fi' EXIT
 
 # c1_smoke may run without a GPU only when ALLOW_NO_GPU=1 (local check on a tiny model); everything else needs one.
 if ! nvidia-smi -L 2>/dev/null | grep -q GPU; then
@@ -168,6 +168,106 @@ case "$STAGE" in
     pack
     ls -l "$OUT"
     exit 0
+    ;;
+  c1c_night)
+    # C1c night round (see cycles.md C1c). Session 1 = control z3 on 13 languages + language-specific prompts and more
+    # candidates on the weak languages (HE, RO, FR); session 2 = control z3 + meaning-preservation filter on 13 languages.
+    # Qwen2.5-7B 4-bit, no judge phase. Per seed: generate (languages split over the 2 GPUs) -> score -> report -> summary
+    # -> rolling zip. Resume-safe: finished arm/language folders are reused. A seed whose generation fails (e.g. CUDA OOM) is
+    # retried with smaller batches; a seed still incomplete at the end makes the session FAIL LOUDLY (exit 6, FAILED zip with
+    # everything) unless the time budget stopped it. Knobs: C1C_SEEDS, SKIP_PIP=1.
+    case "$SESSION" in
+      1) CFG="configs/c1c_s1.json" ;;
+      2) CFG="configs/c1c_s2.json" ;;
+      *) echo "c1c_night: unknown session $SESSION (1 = prompts/candidates on weak languages, 2 = meaning filter)" >&2; exit 3 ;;
+    esac
+    T0=$(date +%s)
+    BUDGET_S=$($PY -c "import os;print(int(float(os.environ.get('BUDGET_HOURS','8'))*3600))")
+    END=$((T0 + BUDGET_S - 600))
+    export C1B_GEN_DEADLINE=$((END - 1800))            # stop starting new arms 30 min before the end (score and zip need it)
+    NEW_SEED_BEFORE=$((END - 5400))                    # a seed needs about 1 h: do not start one with less than 1.5 h left
+    SEEDS="${C1C_SEEDS:-42 123 2024}"
+    get_data
+    if [ "${SKIP_PIP:-0}" != "1" ]; then
+      $PY -m pip install -q -U "transformers>=4.56" accelerate "bitsandbytes>=0.45" sentence-transformers \
+        huggingface_hub bert-score regex jsonschema spacy sudachipy sudachidict_core
+      # pure-python language ID (fasttext-wheel does not build on Python 3.13); each is optional, the code falls back to the script check
+      $PY -m pip install -q lingua-language-detector || echo "lingua unavailable: trying langid" >&2
+      $PY -m pip install -q langid || echo "langid unavailable: language-ID may fall back to the script check" >&2
+      $PY -m spacy download ja_core_news_sm
+    fi
+    cd "$REPO_DIR"
+    export PYTHONPATH=src
+    NGPU=$(nvidia-smi -L 2>/dev/null | grep -c GPU || true)
+    C1C="$WORK/c1c"; mkdir -p "$C1C"
+    MPF="$C1C/mp_threshold.json"
+    BASE_X="{\"mp\":{\"threshold_file\":\"$MPF\"}}"
+    pack() {  # rolling zip: write beside, then move over the previous one
+      local tmp; tmp="$(dirname "$WORK")/_pack_${SESSION}.tmp"
+      rm -f "$tmp"
+      ( cd "$WORK" && zip -qr "$tmp" . -x 'sharedtask-data/*' 'par-parseme/*' ) || true
+      [ -f "$tmp" ] && mv -f "$tmp" "$OUT/${STAGE}_s${SESSION}.zip"
+      return 0
+    }
+    # ---- meaning-filter thresholds, chosen on TRAIN sentences outside every evaluation sample (fails fast) ----
+    CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1c thresholds --config "$CFG" --set "$BASE_X" || { echo "thresholds failed" >&2; exit 7; }
+    # ---- smoke gate: the real generator, every arm, FR + HE, 3 sentences; fails fast ----
+    SMOKE_X="{\"langs\":[\"FR\",\"HE\"],\"n_per_lang\":3,\"n_candidates\":2,\"mp\":{\"threshold_file\":\"$MPF\"}}"
+    SSET=$($PY -m parpar c1c override --config "$CFG" --seed 42 --extra "$SMOKE_X") || exit 7
+    rm -rf "$WORK/smoke"
+    { CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 generate --config "$CFG" --out "$WORK/smoke" --set "$SSET" &&
+      CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 score --config "$CFG" --out "$WORK/smoke" --set "$SSET" &&
+      CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 report --config "$CFG" --out "$WORK/smoke" --set "$SSET" &&
+      $PY -m parpar c1c smoke-check --config "$CFG" --out "$WORK/smoke" --set "$SSET"; } || { echo "smoke gate FAILED" >&2; exit 7; }
+    echo "== smoke gate passed"
+    gen_seed_once() {  # $1 seed, $2 JSON extra (batch sizes): one generation pass over both GPUs; returns non-zero if any shard failed
+      local seed="$1" extra="$2" sset outs ok=1 p0 p1
+      outs="$C1C/seed$seed"
+      sset=$($PY -m parpar c1c override --config "$CFG" --seed "$seed" --extra "$extra") || return 1
+      if [ "$NGPU" -ge 2 ]; then
+        CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 generate --config "$CFG" --out "$outs" --shard 0/2 --set "$sset" & p0=$!
+        CUDA_VISIBLE_DEVICES=1 $PY -m parpar c1 generate --config "$CFG" --out "$outs" --shard 1/2 --set "$sset" & p1=$!
+        wait $p0 || { echo "generate shard 0 failed (seed $seed)" >&2; ok=0; }
+        wait $p1 || { echo "generate shard 1 failed (seed $seed)" >&2; ok=0; }
+      else
+        $PY -m parpar c1 generate --config "$CFG" --out "$outs" --shard 0/1 --set "$sset" || { echo "generate failed (seed $seed)" >&2; ok=0; }
+      fi
+      [ "$ok" = 1 ]
+    }
+    RETRY_X=("$BASE_X"
+             "{\"gen_batch\":4,\"cand_batch\":1,\"mp\":{\"threshold_file\":\"$MPF\"}}"
+             "{\"gen_batch\":2,\"cand_batch\":1,\"max_new_tokens\":80,\"mp\":{\"threshold_file\":\"$MPF\"}}")
+    STARTED=""
+    for SEED in $SEEDS; do
+      if [ "$(date +%s)" -gt "$NEW_SEED_BEFORE" ]; then echo "== not enough budget left, not starting seed $SEED and later"; break; fi
+      STARTED="$STARTED $SEED"
+      for attempt in 0 1 2; do
+        echo "== seed $SEED attempt $((attempt + 1)) (batch overrides: ${RETRY_X[$attempt]})"
+        gen_seed_once "$SEED" "${RETRY_X[$attempt]}" || echo "WARN seed $SEED attempt $((attempt + 1)): generation failed, resume-safe retry with smaller batches" >&2
+        if $PY -m parpar c1c check --config "$CFG" --root "$C1C" --seeds "$SEED"; then break; fi
+        if [ "$(date +%s)" -gt "$C1B_GEN_DEADLINE" ]; then echo "== deadline reached, no more retries for seed $SEED"; break; fi
+      done
+      SET0=$($PY -m parpar c1c override --config "$CFG" --seed "$SEED" --extra "$BASE_X")
+      CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 score --config "$CFG" --out "$C1C/seed$SEED" --set "$SET0" || echo "WARN score failed (seed $SEED)" >&2
+      CUDA_VISIBLE_DEVICES=0 $PY -m parpar c1 report --config "$CFG" --out "$C1C/seed$SEED" --set "$SET0" || echo "WARN report failed (seed $SEED)" >&2
+      $PY -m parpar c1c summary --config "$CFG" --root "$C1C" --seeds "$SEEDS" --out "$WORK/c1c_summary" --reps 1000 || echo "WARN summary failed" >&2
+      pack
+    done
+    $PY -m parpar c1c summary --config "$CFG" --root "$C1C" --seeds "$SEEDS" --out "$WORK/c1c_summary" --reps 2000 || echo "WARN final summary failed" >&2
+    pack
+    [ -n "$STARTED" ] || { echo "no seed started" >&2; exit 4; }
+    echo "== completeness of started seeds:$STARTED"
+    if $PY -m parpar c1c check --config "$CFG" --root "$C1C" --seeds "${STARTED# }"; then
+      ls -l "$OUT"
+      exit 0
+    fi
+    if [ "$(date +%s)" -gt "$C1B_GEN_DEADLINE" ]; then
+      echo "!!!!!! INCOMPLETE SEEDS after the time budget stopped generation (listed above and in c1c_summary.md); exiting 0" >&2
+      ls -l "$OUT"
+      exit 0
+    fi
+    echo "!!!!!! INCOMPLETE SEEDS (see the lines above and c1c_summary.md): failing loudly, the FAILED zip holds all partial results" >&2
+    exit 6
     ;;
   *)
     echo "unknown STAGE=$STAGE" >&2; exit 3 ;;

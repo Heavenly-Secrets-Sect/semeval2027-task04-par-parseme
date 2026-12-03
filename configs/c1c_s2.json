@@ -1,0 +1,31 @@
+{
+  "id": "c1c_s2",
+  "cycle": "C1c",
+  "seed": 42,
+  "n_per_lang": 25,
+  "n_shots": 5,
+  "n_candidates": 4,
+  "max_new_tokens": 96,
+  "gen_batch": 8,
+  "cand_batch": 2,
+  "arms": ["z3_zs_ban", "f1_zs_simfilter"],
+  "arm_langs": {},
+  "weak_langs": ["HE", "RO", "FR"],
+  "bt": {"enabled": false},
+  "mp": {"enabled": true, "threshold_file": ""},
+  "judge_enabled": false,
+  "judge_flags": false,
+  "calib": {"enabled": false},
+  "embedder": "sentence-transformers/LaBSE",
+  "lid": ["lingua", "langid"],
+  "idiom_source": "llm",
+  "steering": {"enabled": false},
+  "models": [
+    {"name": "qwen2.5-7b", "hf": "Qwen/Qwen2.5-7B-Instruct", "quant": "4bit", "note": "ungated, apache-2.0; same generator as C1/C1b"}
+  ],
+  "generator_candidates": [
+    {"name": "qwen2.5-7b", "hf": "Qwen/Qwen2.5-7B-Instruct", "quant": "4bit", "note": "same generator as C1/C1b"}
+  ],
+  "judges": [],
+  "_note": "C1c session 2: control z3 (all 13 languages) vs the meaning-preservation filter f1 on all 13 languages: keep the z3 greedy output if its multilingual-e5 cosine to the source is at least the per-language train-only threshold, otherwise resample 4 candidates under the ban for that sentence only."
+}

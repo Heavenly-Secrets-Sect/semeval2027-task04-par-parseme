@@ -3,7 +3,7 @@ import json
 import random
 
 from ..generate import LANG_NAMES
-from . import idiom
+from . import hints, idiom
 
 REWRITE = (
     "The following {language} sentence contains exactly one idiomatic multiword expression (an expression "
@@ -86,8 +86,16 @@ def pick_shots(item, pool, k, seed, style, lang=None, ban_cfg=None):
     return random.Random(f"{seed}-{item['source_sent_id']}").sample(cands, min(k, len(cands)))
 
 
-def rewrite_conv(lang, item, shots, style, span=None, use_gold_span_in_shots=False, strict=False):
-    """Chat as a message list: k (user, assistant) example turns, then the query."""
+def rewrite_hint(lang, text, span, variant):
+    """C1c language-specific prompt variants (see hints.py)."""
+    return hints.rewrite(lang, text, span, variant, lambda l, t, s: rewrite(l, t, s))
+
+
+def rewrite_conv(lang, item, shots, style, span=None, use_gold_span_in_shots=False, strict=False, variant=None):
+    """Chat as a message list: k (user, assistant) example turns, then the query.
+    `variant` ("local" | "meaning", zero-shot only): C1c language-specific instruction."""
+    if variant:
+        return [{"role": "user", "content": rewrite_hint(lang, item["raw_text"], span, variant)}]
     conv = []
     for g in shots:
         sp = idiom.gold_span_text(g["text"], lang) if span is not None else None
