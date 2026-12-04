@@ -10,7 +10,7 @@ notebook: par-parseme-ci        # dedicated CI slug; never reuse a hand-run note
 # 10 Aya-Expanse-8B z3 + ban_tagger + ref (3.6)           11 gpt-oss-20b + tagger ban, draws 42/123 + ref (4.7)
 # 12 noise rerun (tagger seed + 1000) + mDeBERTa tagger (3.7)   13 draws 7/99: z3, ban_tagger, ban_gold (2.2)
 # 14 gpt-oss-20b + tagger ban, draw 2024 + ref (2.8)
-sessions: 14
+sessions: [5, 6, 7, 9, 10, 11, 14]   # c2-r3: only the sessions hit by the hub-kernels offline failure in c2-r2
 accelerator: gpu       # 2 x Tesla T4
 internet: true         # clone the repo, pip, models
 budget_hours: 11.5     # Kaggle hard limit = 12 h (owner: sessions run to the 12 h cap); HARD_STOP = T0 + 10.25 h
