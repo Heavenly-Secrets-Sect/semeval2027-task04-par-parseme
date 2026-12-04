@@ -113,7 +113,8 @@ def train_once(tcfg, seed, tr, dv, tok, device, lr, smoke=False, log=print):
     import torch
     from transformers import AutoModelForTokenClassification, get_linear_schedule_with_warmup
     seed_all(seed)  # before the head is built
-    model = AutoModelForTokenClassification.from_pretrained(tcfg["hf"], num_labels=2).to(device)
+    from ..hfload import kernel_kwargs
+    model = AutoModelForTokenClassification.from_pretrained(tcfg["hf"], num_labels=2, **kernel_kwargs(tcfg)).to(device)
     fp16 = bool(tcfg.get("fp16", True)) and device == "cuda"
     bs, epochs = tcfg.get("batch", 16), (1 if smoke else tcfg.get("epochs", 10))
     steps_per_epoch = math.ceil(len(tr) / bs)

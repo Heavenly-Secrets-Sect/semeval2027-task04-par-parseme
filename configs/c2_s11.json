@@ -78,7 +78,11 @@
      "final_channel": true,
      "note": "MXFP4 experts kept quantised, rest fp16 (T4 has no native bf16)",
      "probe_tokens": 300,
-     "require_quantized": true
+     "require_quantized": true,
+     "hub_kernels": true,
+     "kernel_repos": [
+      "kernels-community/gpt-oss-triton-kernels"
+     ]
     },
     {
      "name": "gpt-oss-20b",
@@ -96,7 +100,11 @@
      "final_channel": true,
      "note": "second try: checkpoint dtype (bf16 non-expert weights)",
      "probe_tokens": 300,
-     "require_quantized": true
+     "require_quantized": true,
+     "hub_kernels": true,
+     "kernel_repos": [
+      "kernels-community/gpt-oss-triton-kernels"
+     ]
     }
    ],
    "arms": [

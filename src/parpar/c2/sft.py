@@ -58,7 +58,8 @@ def load_model(spec, lcfg):
     if spec.get("quant") == "4bit":
         kw["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                                                        bnb_4bit_compute_dtype=torch.float16, bnb_4bit_use_double_quant=True)
-    model = AutoModelForCausalLM.from_pretrained(spec["hf"], **kw)
+    from ..hfload import kernel_kwargs
+    model = AutoModelForCausalLM.from_pretrained(spec["hf"], **kw, **kernel_kwargs(spec))
     model.config.use_cache = False
     # no prepare_model_for_kbit_training: it upcasts embeddings and lm_head to fp32 (+4.4 GB on a 7B, too much for a
     # 14.5 GB T4); Qwen2 RMSNorm already computes in fp32 and the forward runs under fp16 autocast

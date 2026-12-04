@@ -126,6 +126,38 @@ class Driver:
         f = self.root / "chosen" / f"{g.gate}.json"
         return json.loads(f.read_text(encoding="utf-8"))["spec"] if f.exists() else None
 
+    def job_specs(self, job):
+        """Model specs a job may load: its current gate candidate and the chosen specs of the gates it requires."""
+        sp = []
+        if job.candidates:
+            sp.append(job.candidates[self.state[job.id]["cand"]])
+        for d in job.requires:
+            c = self.chosen_spec(d)
+            if c:
+                sp.append(c)
+        return sp
+
+    def prefetch_kernels(self, repos):
+        """Download every ref (main + v* branches) of the hub kernel repos a spec needs, while the parent is online,
+        so the job finds whichever version transformers asks for in the cache. Returns False on any failure."""
+        from huggingface_hub import HfApi, snapshot_download
+        ok = True
+        for repo in repos:
+            if repo in self.fetched:
+                continue
+            try:
+                refs = HfApi().list_repo_refs(repo)
+                revs = ["main"] + [b.name for b in refs.branches if b.name != "main"]
+                for r in revs:
+                    snapshot_download(repo, revision=r)
+                self.fetched.add(repo)
+                log(f"[prefetch] kernel repo {repo} ok (refs {', '.join(revs)})")
+            except Exception as e:
+                ok = False
+                self.fetch_fail[repo] = f"{type(e).__name__}: {str(e)[:300]}"
+                log(f"[prefetch] !!!!!! kernel repo {repo} FAILED: {self.fetch_fail[repo]}")
+        return ok
+
     def job_models(self, job):
         ms = list(job.models)
         if job.candidates:
@@ -161,6 +193,8 @@ class Driver:
                    CUDA_VISIBLE_DEVICES=",".join(str(g) for g in gpus) if gpus else "")
         if any(m in self.gated for m in self.job_models(job)):
             env["HF_HUB_OFFLINE"] = "1"
+        if not any(sp.get("hub_kernels") for sp in self.job_specs(job)):
+            env["USE_HUB_KERNELS"] = "0"  # hub kernels only where a spec requires them (gpt-oss MXFP4); c2-r3 fix
         lf = open(self.root / "logs" / f"{job.id}.log", "a", encoding="utf-8")
         p = subprocess.Popen(cmd, cwd=str(REPO), env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
         self.running[job.id] = (p, time.time(), gpus, lf)
@@ -197,6 +231,9 @@ class Driver:
                 if not self.prefetch(m):
                     ok = False
                     break
+            krepos = [r for sp in self.job_specs(job) for r in sp.get("kernel_repos", [])]
+            if ok and krepos and not self.prefetch_kernels(krepos):
+                ok = False
             if not ok:
                 if job.candidates and st["cand"] + 1 < len(job.candidates):
                     log(f"[gate] !!!!!! {job.id}: candidate {st['cand']} ({job.candidates[st['cand']]['hf']}) not "

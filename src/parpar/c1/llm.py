@@ -35,7 +35,8 @@ class Chat:
             if quant == "4bit":
                 print(f"[llm] {self.hf}: 4-bit needs CUDA, loading full precision", flush=True)
         t = time.time()
-        self.model = AutoModelForCausalLM.from_pretrained(self.hf, **kw)
+        from ..hfload import kernel_kwargs
+        self.model = AutoModelForCausalLM.from_pretrained(self.hf, **kw, **kernel_kwargs(spec))
         if not self.cuda:
             self.model.to(self.device)
         if spec.get("require_quantized"):

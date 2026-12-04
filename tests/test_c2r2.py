@@ -213,3 +213,48 @@ class Sessions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HubKernels(unittest.TestCase):
+    """c2-r3: transformers 5.25.1 kernelizes by default and fetched kernels-community/rotary offline (Llama SFT)."""
+
+    def test_every_model_from_pretrained_passes_the_kernel_switch(self):
+        files = [ROOT / "src/parpar/c1/llm.py"] + sorted((ROOT / "src/parpar/c2").glob("*.py"))
+        n = 0
+        for f in files:
+            for line in f.read_text().splitlines():
+                if re.search(r"AutoModel\w*\.from_pretrained\(", line):
+                    n += 1
+                    self.assertIn("kernel_kwargs(", line, f"{f.name}: {line.strip()}")
+        self.assertGreaterEqual(n, 3)  # llm.Chat, sft.load_model, tagger
+
+    def test_kernel_kwargs(self):
+        from parpar import hfload
+        env = dict(os.environ)
+        try:
+            os.environ.pop("USE_HUB_KERNELS", None)
+            self.assertEqual(hfload.kernel_kwargs({"hub_kernels": True}), {"use_kernels": False})
+            self.assertNotIn("USE_HUB_KERNELS", os.environ)  # gpt-oss: get_kernel must stay allowed
+            self.assertEqual(hfload.kernel_kwargs({}), {"use_kernels": False})
+            self.assertEqual(os.environ["USE_HUB_KERNELS"], "0")
+        finally:
+            os.environ.clear(); os.environ.update(env)
+
+    def test_driver_job_env(self):
+        from parpar.c2 import driver
+        env = dict(os.environ)
+        try:
+            os.environ.update(SESSION_T0=str(time.time()), HARD_STOP=str(time.time() + 3600))
+            t = tempfile.mkdtemp()
+            for cfg, jid, want in (("c2_s5.json", "gate_sft", True), ("c2_s9.json", "gate_llama8b", True),
+                                   ("c2_s10.json", "gate_aya8b", True), ("c2_s11.json", "gate_gptoss20b", False)):
+                d = driver.Driver(plan.load(CONF / cfg), CONF / cfg, Path(t) / cfg, t, None)
+                job = d.by_id[jid]
+                off = not any(sp.get("hub_kernels") for sp in d.job_specs(job))
+                self.assertEqual(off, want, cfg)
+        finally:
+            os.environ.clear(); os.environ.update(env)
+        for k in (11, 14):
+            for c in plan.load(CONF / f"c2_s{k}.json")["families"]["gptoss20b"]["candidates"]:
+                self.assertTrue(c["hub_kernels"])
+                self.assertEqual(c["kernel_repos"], ["kernels-community/gpt-oss-triton-kernels"])
