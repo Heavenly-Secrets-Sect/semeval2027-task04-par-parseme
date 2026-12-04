@@ -258,3 +258,7 @@ class HubKernels(unittest.TestCase):
             for c in plan.load(CONF / f"c2_s{k}.json")["families"]["gptoss20b"]["candidates"]:
                 self.assertTrue(c["hub_kernels"])
                 self.assertEqual(c["kernel_repos"], ["kernels-community/gpt-oss-triton-kernels"])
+                self.assertEqual(c["name"], "gpt-oss-20b-mxfp4")
+                self.assertTrue(c["require_quantized"])
+            g = plan.load(CONF / f"c2_s{k}.json")["families"]["gptoss20b"]
+            self.assertEqual(g["gate_langs"], ["FR", "HE", "KA"])  # real-length decoding in the self-smoke

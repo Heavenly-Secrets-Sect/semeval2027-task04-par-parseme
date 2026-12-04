@@ -61,7 +61,7 @@
   "gptoss20b": {
    "candidates": [
     {
-     "name": "gpt-oss-20b",
+     "name": "gpt-oss-20b-mxfp4",
      "hf": "openai/gpt-oss-20b",
      "quant": "none",
      "dtype": "float16",
@@ -74,7 +74,7 @@
       "reasoning_effort": "low"
      },
      "final_channel": true,
-     "note": "MXFP4 experts kept quantised, rest fp16 (T4 has no native bf16)",
+     "note": "organizers' model family, our run: MXFP4 experts kept quantised on the 2 T4s (transformers 5.25.1 Mxfp4GptOssExperts, triton kernels), rest fp16; row label 'gpt-oss-20b (MXFP4, ours)'",
      "probe_tokens": 300,
      "require_quantized": true,
      "hub_kernels": true,
@@ -83,7 +83,7 @@
      ]
     },
     {
-     "name": "gpt-oss-20b",
+     "name": "gpt-oss-20b-mxfp4",
      "hf": "openai/gpt-oss-20b",
      "quant": "none",
      "dtype": "auto",
@@ -96,7 +96,7 @@
       "reasoning_effort": "low"
      },
      "final_channel": true,
-     "note": "second try: checkpoint dtype (bf16 non-expert weights)",
+     "note": "organizers' model family, our run: MXFP4 experts kept quantised on the 2 T4s (transformers 5.25.1 Mxfp4GptOssExperts, triton kernels), rest fp16; row label 'gpt-oss-20b (MXFP4, ours)'; second try: checkpoint dtype",
      "probe_tokens": 300,
      "require_quantized": true,
      "hub_kernels": true,
@@ -118,7 +118,12 @@
    "gate_timeout_s": 2400,
    "mnt_ratio": 2.5,
    "mnt_floor": 64,
-   "mnt_extra": 512
+   "mnt_extra": 512,
+   "gate_langs": [
+    "FR",
+    "HE",
+    "KA"
+   ]
   }
  },
  "span_arms": {

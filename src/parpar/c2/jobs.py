@@ -77,7 +77,7 @@ def gate(scfg, root, family, cand):
     fam = scfg["families"][family]
     spec = fam["candidates"][cand]
     out = Path(root) / "smoke" / family / f"cand{cand}"
-    langs = ["FR", "HE"]
+    langs = fam.get("gate_langs", ["FR", "HE"])  # gpt-oss adds KA: the longest outputs, the real token budget
     t0 = time.time()
     cfg = c1cfg(scfg, root, fam, spec, 42, fam["arms"], langs=langs, n=3)
     items = {l: data.usable(data.read_json(data.split_paths(l, "train")[0])) for l in langs}

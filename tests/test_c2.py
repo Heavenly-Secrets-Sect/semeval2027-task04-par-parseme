@@ -439,22 +439,46 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(gate.max_s, 2400)
 
     def test_check_quantized_on_gpu(self):
+        """transformers 5.x layout (c2-r2 s11/s14 false negative): Mxfp4GptOssExperts with triton tensors attached by
+        setattr + *_precision_config, no *_blocks tensors; dequantised = GptOssExperts with nn.Parameters."""
         class Dev:
             def __init__(self, t): self.type = t
         class P:
             def __init__(self, t): self.device = Dev(t)
+        class Storage:
+            def __init__(self, t): self.data = P(t)
+        class Tri:
+            def __init__(self, t): self.storage = Storage(t)
+        Mx = type("Mxfp4GptOssExperts", (), {})
+        Dq = type("GptOssExperts", (), {})
+
+        def mx(dev="cuda"):
+            m = Mx(); m._parameters = {"gate_up_proj_bias": 0}
+            m.gate_up_proj, m.down_proj = Tri(dev), Tri(dev)
+            m.gate_up_proj_precision_config = m.down_proj_precision_config = object()
+            return m
+
+        def dq():
+            m = Dq(); m._parameters = {"gate_up_proj": 0, "down_proj": 0}
+            return m
+
         class M:
-            def __init__(self, names, dev="cuda", dmap=None):
-                self.names, self.dev, self.hf_device_map = names, dev, dmap or {"": 0}
-            def parameters(self): return [P(self.dev) for _ in self.names]
+            def __init__(self, mods, dev="cuda", dmap=None):
+                self.mods, self.dev, self.hf_device_map = mods, dev, dmap or {"": 0}
+            def parameters(self): return [P(self.dev)]
             def buffers(self): return []
-            def named_parameters(self): return [(n, P(self.dev)) for n in self.names]
-            def named_buffers(self): return []
-        llm.check_quantized_on_gpu(M(["mlp.experts.gate_up_proj_blocks", "attn.q.weight"]))
+            def modules(self): return [self] + self.mods
+        llm.check_quantized_on_gpu(M([mx(), mx()]))
         with self.assertRaises(RuntimeError):
-            llm.check_quantized_on_gpu(M(["mlp.experts.gate_up_proj", "attn.q.weight"]))  # dequantised
+            llm.check_quantized_on_gpu(M([mx(), dq()]))                                # dequantised
         with self.assertRaises(RuntimeError):
-            llm.check_quantized_on_gpu(M(["x_blocks"], dmap={"a": 0, "b": "cpu"}))       # offloaded
+            llm.check_quantized_on_gpu(M([mx()], dmap={"a": 0, "b": "cpu"}))           # offloaded
+        with self.assertRaises(RuntimeError):
+            llm.check_quantized_on_gpu(M([mx("cpu")]))                                 # triton storage off GPU
+        with self.assertRaises(RuntimeError):
+            llm.check_quantized_on_gpu(M([]))                                          # not a MoE
+        legacy = Dq(); legacy.gate_up_proj_blocks = 0                                   # older transformers layout
+        llm.check_quantized_on_gpu(M([legacy]))
 
     def test_spans_hash_is_canonical(self):
         a = {"FR|1": {"span": "x", "forms": ["x"], "source": "tagger"}, "HE|2": {"span": "y", "forms": [], "source": "t"}}

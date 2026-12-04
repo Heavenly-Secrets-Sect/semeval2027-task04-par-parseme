@@ -177,9 +177,31 @@ def check_quantized_on_gpu(model):
     devs = {p.device.type for p in model.parameters()} | {b.device.type for b in model.buffers()}
     if bad or devs - {"cuda"}:
         raise RuntimeError(f"model not fully on GPU (device map {sorted(placed)}, parameter devices {sorted(devs)})")
-    names = [n for n, _ in model.named_parameters()] + [n for n, _ in model.named_buffers()]
-    if not any(n.endswith("_blocks") for n in names):
-        raise RuntimeError("MXFP4 expert weights were dequantised (no *_blocks tensors): needs triton>=3.4 + kernels")
+    experts = [m for m in model.modules() if type(m).__name__.endswith("Experts")]
+    if not experts:
+        raise RuntimeError("no expert modules found: not a gpt-oss MoE model?")
+    deq = [type(m).__name__ for m in experts if not is_mxfp4_experts(m)]
+    if deq:
+        raise RuntimeError(f"MXFP4 expert weights were dequantised ({len(deq)}/{len(experts)} expert modules are "
+                           f"{sorted(set(deq))}, not Mxfp4GptOssExperts with triton tensors)")
+    for m in experts:  # the swizzled triton tensors must live on the GPU
+        for proj in ("gate_up_proj", "down_proj"):
+            t = getattr(m, proj, None)
+            data = getattr(getattr(t, "storage", None), "data", None)
+            if data is not None and data.device.type != "cuda":
+                raise RuntimeError(f"MXFP4 {proj} storage on {data.device}, not on the GPU")
+
+
+def is_mxfp4_experts(m):
+    """transformers 5.x: Mxfp4GptOssExperts whose gate_up_proj / down_proj are triton tensors (attached with
+    setattr, NOT nn.Parameters) plus `<proj>_precision_config`; there are no `*_blocks` tensors after loading
+    (c2-r2 s11/s14 were rejected by the old `*_blocks` check although MXFP4 was in place). Older transformers kept
+    `<proj>_blocks` parameters: accepted too."""
+    if any(hasattr(m, f"{p}_blocks") for p in ("gate_up_proj", "down_proj")):
+        return True
+    return (type(m).__name__ == "Mxfp4GptOssExperts"
+            and all(hasattr(m, f"{p}_precision_config") for p in ("gate_up_proj", "down_proj"))
+            and "gate_up_proj" not in getattr(m, "_parameters", {}))
 
 
 FINAL_MARK = "<|channel|>final<|message|>"
