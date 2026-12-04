@@ -331,7 +331,8 @@ class Assemble(unittest.TestCase):
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text(json.dumps({"sids": [it["source_sent_id"] for it in sub],
                                              "preds": [f"P {it['source_sent_id']}" for it in sub],
-                                             "per": [{"sid": it["source_sent_id"]} for it in sub], "elapsed_s": 1.0}))
+                                             "per": [{"sid": it["source_sent_id"]} for it in sub], "elapsed_s": 1.0,
+                                             "train": {"training_ok": True}}))
             self.assertEqual(assemble.sft(dd, scfg, "m", ["sft_zs"], 42), 13)
             its, _ = common.sample_items(cfg, "HE")
             got = json.loads((dd / "m" / "sft_zs" / "HE" / "test.system.json").read_text())
@@ -397,7 +398,7 @@ class ScriptAndManifest(unittest.TestCase):
     def test_manifest(self):
         y = (ROOT / "kaggle-run.yml").read_text()
         self.assertIn('run: "STAGE=c2 bash run_kaggle.sh {session}"', y)
-        self.assertIn("sessions: 14", y); self.assertIn("budget_hours: 9", y)
+        self.assertIn("sessions: 14", y); self.assertIn("budget_hours: 11.5", y)
         self.assertIn('secrets: ["HF_TOKEN"]', y)
         for k in SESSIONS:
             self.assertTrue((CONF / f"c2_s{k}.json").exists())
@@ -540,7 +541,7 @@ class DriverLoop(unittest.TestCase):
 
     def test_gate_time_limit_then_graceful_stop(self):
         d, rc, _ = self._run("c2_s11.json", hang=("gate_gptoss20b",))
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 8)  # PARTIAL: the session's reason to exist (gpt-oss) is gone, never 'done'
         self.assertEqual(d.state["gate_gptoss20b"]["status"], "failed")
         self.assertEqual(d.state["gate_gptoss20b"]["cand"], 1)  # both candidates tried
         self.assertTrue(all(v["status"] in ("ok", "failed", "skipped") for v in d.state.values()))

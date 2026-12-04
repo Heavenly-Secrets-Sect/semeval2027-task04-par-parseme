@@ -202,11 +202,10 @@ def decode(scfg, root, family, draw, shard):
         return 0
     cfg = c1cfg(scfg, root, fam, ch["spec"], draw, fam["arms"])
     missing = [a for a, f in cfg["span_files"].items() if not Path(f).exists()]
-    if missing:  # tagger spans of this seed not available: run the other arms, report loudly
-        print(f"[decode] !!!!!! span files missing for {missing}; those arms are skipped for draw {draw}", flush=True)
-        cfg["arms"] = [a for a in cfg["arms"] if a not in missing]
-        for a in missing:
-            cfg["span_files"].pop(a)
+    if missing:  # a required tagger's spans are missing: fail (never drop the arm silently)
+        print(f"[decode] !!!!!! FAILED: span files missing for {missing} (draw {draw}): "
+              f"{[cfg['span_files'][a] for a in missing]}", flush=True)
+        return 10
     from ..c1 import gen
     gen.generate_phase(cfg, Path(root) / "draws" / f"seed{draw}", shard)
     return 0

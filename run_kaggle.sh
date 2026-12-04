@@ -4,7 +4,7 @@
 set -euo pipefail
 # ---- harness (mandatory since Task 12 c2-r2): absolute session clock taken FIRST ----
 SESSION_T0="${SESSION_T0:-$(date +%s)}"; export SESSION_T0
-BUDGET_HOURS="${BUDGET_HOURS:-9}"; export BUDGET_HOURS         # the bot sets Kaggle's hard limit to budget + 0.5 h
+BUDGET_HOURS="${BUDGET_HOURS:-11.5}"; export BUDGET_HOURS      # the bot sets Kaggle's hard limit to budget + 0.5 h (12 h cap)
 HARD_STOP=$(awk -v t="$SESSION_T0" -v b="$BUDGET_HOURS" 'BEGIN{printf "%d", t + (b - 1.25) * 3600}'); export HARD_STOP
 SESSION="${1:?session}"
 STAGE="${STAGE:-smoke}"
@@ -321,6 +321,8 @@ case "$STAGE" in
       # hardening: exact pins, never -U (c2-r1 died on an -U upgrade of huggingface_hub); a failed install stops the
       # session at once; the full `pip freeze` goes into the result zip
       PIPLOG="$WORK/pip_install.log"
+      TORCH_BEFORE=$($PY -c "import torch; print(torch.__version__)" 2>/dev/null || echo none)
+      echo "== torch before pip: $TORCH_BEFORE"
       $PY -m pip install -q -r "$REPO_DIR/requirements-kaggle-c2.txt" >"$PIPLOG" 2>&1 || {
         tail -30 "$PIPLOG" >&2; echo "!!!!!! pip install of requirements-kaggle-c2.txt failed" >&2; exit 5; }
       grep -iE "error|incompatible" "$PIPLOG" || true
@@ -337,6 +339,10 @@ case "$STAGE" in
       fi
     fi
     $PY -m pip freeze > "$WORK/pip_freeze.txt" 2>/dev/null || true
+    if [ -n "${TORCH_BEFORE:-}" ]; then  # the image's torch must survive the pinned install untouched
+      TORCH_AFTER=$($PY -c "import torch; print(torch.__version__)" 2>/dev/null || echo none)
+      [ "$TORCH_AFTER" = "$TORCH_BEFORE" ] || { echo "!!!!!! pip changed torch $TORCH_BEFORE -> $TORCH_AFTER" >&2; exit 5; }
+    fi
     # every pin must be what is installed (a resolver side effect would otherwise go unnoticed)
     $PY - "$REPO_DIR/requirements-kaggle-c2.txt" <<'PYEOF' || { echo "!!!!!! installed versions differ from the pins" >&2; exit 5; }
 import sys, re

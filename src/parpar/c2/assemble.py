@@ -181,6 +181,9 @@ def sft(draw_dir, scfg, model_slug, arms, draw, items=None):
             by_sid, per, el = {}, [], 0.0
             for f in fs:
                 x = json.loads(f.read_text(encoding="utf-8"))
+                if not (x.get("train") or {}).get("training_ok", False):
+                    raise SystemExit(f"sft assemble {arm}/{lang}: {f.name} has no passed training check "
+                                     f"(FAILED_TRAINING or pre-c2-r2 fold); cell not assembled")
                 by_sid.update(dict(zip(x["sids"], x["preds"])))
                 per += x.get("per", [])
                 el += x.get("elapsed_s", 0.0)

@@ -74,7 +74,11 @@ class Budget(unittest.TestCase):
         self.assertEqual(gen.budget_for(10, cfg), 64)
         self.assertEqual(gen.budget_for(100, cfg), 250)   # a long Georgian sentence: far above the old 96
         self.assertEqual(gen.budget_for(400, cfg), 512)
-        self.assertEqual(gen.budget_for(100, {**cfg, "mnt_extra": 512, "max_new_tokens": 1280}), 762)
+        self.assertEqual(gen.budget_for(100, {**cfg, "mnt_extra": 512, "max_new_tokens": 1024}), 762)
+        self.assertEqual(gen.budget_for(300, {**cfg, "mnt_extra": 512, "max_new_tokens": 1024}), 1024)
+        for k in (11, 14):
+            g = plan.load(CONF / f"c2_s{k}.json")["families"]["gptoss20b"]
+            self.assertEqual((g["max_new_tokens"], g["mnt_extra"]), (1024, 512))
         self.assertEqual(gen.budget_for(100, {"max_new_tokens": 96}), 96)  # C1-C1c configs unchanged
 
     def test_every_arm_shares_the_budget(self):
@@ -115,6 +119,73 @@ class SFTCheck(unittest.TestCase):
             self.assertEqual(s["max_len"], 256)
 
 
+class ExitCodes(unittest.TestCase):
+    def _driver(self, cfg):
+        from parpar.c2 import driver
+        env = dict(os.environ)
+        try:
+            os.environ.update(SESSION_T0=str(time.time()), HARD_STOP=str(time.time() + 3600))
+            t = tempfile.mkdtemp()
+            return driver.Driver(plan.load(CONF / cfg), CONF / cfg, Path(t) / "c2", t, None)
+        finally:
+            os.environ.clear(); os.environ.update(env)
+
+    def _all(self, d, st):
+        for j in d.jobs:
+            d.state[j.id]["status"] = st
+
+    def test_graceful_stop_is_partial_not_done(self):
+        d = self._driver("c2_s10.json")
+        self._all(d, "ok")
+        self.assertEqual(d.exit_code(), 0)
+        d.abort, d.graceful = "gate_aya8b fell back", True
+        d.state["gate_aya8b"]["status"] = "ok"
+        self.assertEqual(d.exit_code(), 8)
+
+    def test_optional_failure_is_partial(self):
+        d = self._driver("c2_s12.json")
+        self._all(d, "ok")
+        d.state["gate_tagger_mdeb"]["status"] = "failed"
+        self.assertEqual(d.exit_code(), 8)
+
+    def test_pending_at_end_is_failure(self):
+        d = self._driver("c2_s1.json")
+        self._all(d, "ok")
+        d.state["score_d2024"]["status"] = "pending"
+        self.assertEqual(d.exit_code(), 6)
+
+    def test_missing_spans_fail_decode_and_sft(self):
+        scfg = plan.load(CONF / "c2_s1.json")
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / "chosen").mkdir()
+            (Path(t) / "chosen" / "qwen7b.json").write_text(json.dumps({"spec": scfg["families"]["qwen7b"]["candidates"][0]}))
+            self.assertEqual(jobs.decode(scfg, t, "qwen7b", 42, (0, 2)), 10)
+            s2 = plan.load(CONF / "c2_s2.json")
+            self.assertEqual(sft.run(s2, 42, 0, t, s2["sft"]["candidates"][0]), 10)
+
+    def test_assemble_rejects_failed_training_folds(self):
+        from parpar.c2 import assemble
+        with tempfile.TemporaryDirectory() as t:
+            scfg = {"n_folds": 2, "n_per_lang": 2}
+            for f, ok in ((0, True), (1, False)):
+                p = assemble.sft_fold_path(t, "m", "sft_zs", "FR", f)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(json.dumps({"sids": [], "preds": [], "train": {"training_ok": ok}}))
+            orig = assemble.common.sample_items
+            assemble.common.sample_items = lambda cfg, lang: ([], [])
+            try:
+                with self.assertRaises(SystemExit) as e:
+                    assemble.sft(t, scfg, "m", ["sft_zs"], 42)
+                self.assertIn("training check", str(e.exception))
+            finally:
+                assemble.common.sample_items = orig
+
+    def test_failed_training_returns_before_decoding(self):
+        src = (ROOT / "src/parpar/c2/sft.py").read_text()
+        i_fail, i_dec = src.index('"status": "FAILED_TRAINING"'), src.index("# ---- decode the held-out")
+        self.assertLess(i_fail, i_dec)
+
+
 class Environment(unittest.TestCase):
     def test_pins_exact_and_no_upgrade_in_c2(self):
         req = (ROOT / "requirements-kaggle-c2.txt").read_text().splitlines()
@@ -126,6 +197,7 @@ class Environment(unittest.TestCase):
         self.assertNotIn("install -q -U", c2.split("timeout --signal")[0])
         self.assertIn("pip freeze", c2)
         self.assertIn("requirements-kaggle-c2.txt", c2)
+        self.assertIn("pip changed torch", c2)
 
 
 class Sessions(unittest.TestCase):

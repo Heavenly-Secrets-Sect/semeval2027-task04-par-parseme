@@ -264,13 +264,13 @@ class Driver:
                 log(f"!!!!!! ABORT: {self.abort}; no further job will start")
             elif job.id in self.scfg.get("stop_session_if_failed", []):  # e.g. s8: nothing useful left without gpt-oss
                 self.abort, self.graceful = f"{job.id} failed and the session exists only for it", True
-                log(f"!!!!!! STOP (graceful, exit 0): {self.abort}")
+                log(f"!!!!!! STOP (exit 8, PARTIAL): {self.abort}")
         else:
             self.after_ok(job)
             if job.candidates and job.id in self.scfg.get("stop_session_if_fallback", []) \
                     and self.state[job.id]["cand"] > 0:  # e.g. s4: Aya unavailable, the fallback duplicates s1
                 self.abort, self.graceful = f"{job.id} fell back to a model another session already runs", True
-                log(f"!!!!!! STOP (graceful, exit 0): {self.abort}")
+                log(f"!!!!!! STOP (exit 8, PARTIAL): {self.abort}")
         self.run_hook(job)
         self.cleanup()
         self.save()
@@ -288,6 +288,18 @@ class Driver:
                 est = n_micro * ch["s_per_micro"] * 1.1 + 900
                 self.priors.defaults["sft"] = est
                 log(f"[prior] sft job estimate from the smoke gate: {est:.0f}s ({ch['s_per_micro']:.2f}s/micro)")
+            elif job.id.startswith("gate_") and job.gate in self.scfg.get("families", {}):
+                ch = json.loads((self.root / "chosen" / f"{job.gate}.json").read_text(encoding="utf-8"))
+                fc = self.scfg["families"][job.gate]
+                load = max((v.get("load_s", 0) for v in ch.get("model_status", {}).values()), default=0)
+                n_arm = max(1, 3 * 2 * len(fc["arms"]))
+                per = max(0.5, (ch["gen_s_per_sentence_arm"] * n_arm - load) / n_arm)
+                n = fc.get("n_per_lang", 25) * 13 * len(fc["arms"]) / max(1, fc.get("shards", 2))
+                # gate sentences are FR/HE (short): x1.5 for KA/EL and the longer budget, + one model load
+                est = per * n * 1.5 + load * 1.2 + 120
+                self.priors.defaults[f"dec:{job.gate}"] = est
+                log(f"[prior] decode {job.gate} estimate from the smoke gate: {est:.0f}s ({per:.2f}s/sentence-arm, "
+                    f"load {load:.0f}s)")
             elif job.id.startswith("gate_tagger_"):
                 t = job.id[len("gate_tagger_"):]
                 f = self.root / "tagger" / t / "seed42" / "smoke.json"
@@ -448,9 +460,21 @@ class Driver:
             return 143
         if self.abort and not self.graceful:
             return 7
+        # a job still pending/running here never ran (dependency deadlock, early break): a failure, never 'done'
+        left = [k for k, v in sts.items() if v in ("pending", "running")]
+        if left:
+            log(f"!!!!!! FAILED: {len(left)} job(s) never ran: {', '.join(left[:12])}")
+            return 6
         # a budget stop (skipped/killed at HARD_STOP) is not a failure: exit 0, flagged loudly below (C1c rule)
         if any(st == "failed" for jid, st in sts.items() if not self.by_id[jid].optional):
             return 6
+        # the session's reason to exist is gone (Aya fell back, gpt-oss gate failed) or an optional row is missing:
+        # exit 8 = PARTIAL, never 'done' (checker review of c2-r2)
+        opt_failed = [k for k, v in sts.items() if self.by_id[k].optional and v == "failed"]
+        if self.graceful or opt_failed:
+            log(f"!!!!!! PARTIAL (exit 8): {self.abort or ''} optional jobs failed: {', '.join(opt_failed[:20]) or '-'}; "
+                f"skipped: {', '.join(k for k, v in sts.items() if v == 'skipped')[:600]}")
+            return 8
         dl = [k for k, v in sts.items() if "deadline" in v]
         if dl:
             log(f"!!!!!! DEADLINE: {len(dl)} job(s) not run or killed by the time budget: {', '.join(dl[:12])}")

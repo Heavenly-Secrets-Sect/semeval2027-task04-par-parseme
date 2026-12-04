@@ -158,6 +158,10 @@ def run(scfg, seed, fold, root, spec, smoke=False):
     tagmod.seed_all(seed)
     items = folds.all_items()
     fmap = folds.fold_map(items, scfg.get("n_folds", 5), scfg.get("fold_seed", 0))
+    span_file0 = assemble.tagger_dir(root, lcfg.get("tagger", "xlmr"), seed) / "spans.json"
+    if not smoke and SFT_BAN in lcfg.get("arms", [SFT_ZS, SFT_BAN]) and not span_file0.exists():
+        print(f"[sft] !!!!!! FAILED: tagger spans missing ({span_file0}); {SFT_BAN} cannot be decoded", flush=True)
+        return 10
     model, tok = load_model(spec, lcfg)
     load_s = time.time() - t0
     ex_items = pairs({"FR": items["FR"]} if smoke else items, fmap, fold)
@@ -191,6 +195,12 @@ def run(scfg, seed, fold, root, spec, smoke=False):
               f"{'retrying with seed offset 7' if attempt == 0 and not smoke else 'FAILED_TRAINING'}", flush=True)
     info["attempts"] = attempts
     bad = not info["training_ok"]
+    if bad:  # FAILED_TRAINING: nothing is decoded or written as a result (checker review of c2-r2)
+        meta_f = root / "sft" / config.slug(spec["name"]) / f"seed{seed}" / ("smoke.json" if smoke else f"fold{fold}.json")
+        meta_f.parent.mkdir(parents=True, exist_ok=True)
+        meta_f.write_text(json.dumps({"train": info, "status": "FAILED_TRAINING"}, indent=1), encoding="utf-8")
+        print(f"[sft] !!!!!! FAILED_TRAINING: {info['training_check']}", flush=True)
+        return 11
     # ---- decode the held-out sentences of draw <seed> (out-of-fold) ----
     model.eval()
     model.gradient_checkpointing_disable()
@@ -203,7 +213,7 @@ def run(scfg, seed, fold, root, spec, smoke=False):
     cfg = config.merge(config.DEFAULTS, {"seed": seed, "n_per_lang": scfg.get("n_per_lang", 25), "gen_batch": 8,
                                          **gen_budget(lcfg), "models": [spec],
                                          "span_files": {SFT_BAN: str(span_file)} if span_file.exists() else {}})
-    arms = [a for a in lcfg.get("arms", [SFT_ZS, SFT_BAN]) if a != SFT_BAN or span_file.exists() or smoke]
+    arms = list(lcfg.get("arms", [SFT_ZS, SFT_BAN]))
     if smoke:  # the gate exercises the span-file code path with gold spans (the tagger may not have run yet)
         gf = root / "smoke" / "sft_gold_spans.json"
         assemble.gold_spans_file(gf, {"FR": items["FR"]})

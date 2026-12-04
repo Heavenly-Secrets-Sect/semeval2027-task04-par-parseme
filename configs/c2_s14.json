@@ -103,7 +103,7 @@
    "est_s": 4800,
    "gate_est_s": 1800,
    "gen_batch": 4,
-   "max_new_tokens": 1280,
+   "max_new_tokens": 1024,
    "gpus": 2,
    "shards": 1,
    "optional": true,

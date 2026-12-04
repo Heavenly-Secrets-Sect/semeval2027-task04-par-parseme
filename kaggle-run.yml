@@ -13,7 +13,7 @@ notebook: par-parseme-ci        # dedicated CI slug; never reuse a hand-run note
 sessions: 14
 accelerator: gpu       # 2 x Tesla T4
 internet: true         # clone the repo, pip, models
-budget_hours: 9        # Kaggle hard limit = 9.5 h; the driver starts nothing that would end after T0 + 7.75 h
+budget_hours: 11.5     # Kaggle hard limit = 12 h (owner: sessions run to the 12 h cap); HARD_STOP = T0 + 10.25 h
 est_hours: 6           # per-session maximum planned 5.3 h (s8); priors x1.5 for the longer token budget
 secrets: ["HF_TOKEN"]  # gated Llama-3.1 / Aya: read once by the driver for downloads, never passed to a job
 setup: ""
