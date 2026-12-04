@@ -209,6 +209,8 @@ def cmd_c2(a):
         return jobs.mp_thresholds(scfg, a.root)
     if name == "rescore":
         return jobs.rescore_org(scfg, a.root)
+    if name == "scorer-gate":
+        return jobs.scorer_gate(scfg, a.root)
     print(f"unknown job {name}")
     return 2
 

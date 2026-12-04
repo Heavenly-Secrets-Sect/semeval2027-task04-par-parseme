@@ -182,7 +182,7 @@ class Plan(unittest.TestCase):
         s = plan.load(CONF / "c2_s1.json")
         jobs = plan.build(s)
         ids = [j.id for j in jobs]
-        self.assertTrue(ids[0].startswith("gate_") and ids[1].startswith("gate_"))
+        self.assertEqual(ids[0], "gate_scorer"); self.assertTrue(ids[1].startswith("gate_") and ids[2].startswith("gate_"))
         self.assertIn("rescore_org", ids)
         dec = next(j for j in jobs if j.id == "dec_qwen7b_d42_sh0")
         self.assertEqual(dec.requires, ["gate_qwen7b"])
@@ -192,21 +192,22 @@ class Plan(unittest.TestCase):
         self.assertLess(ids.index("score_d42"), ids.index("tag_xlmr_s123_f0"))  # draw-major: draw 42 finishes first
         self.assertEqual(len([j for j in jobs if j.kind == "tag:xlmr"]), 15)
         self.assertEqual(s["families"]["qwen7b"]["arms"], ["z3_zs_ban", "ban_tagger", "oracle_lex_tagger", "ban_gold"])
-        self.assertEqual(len(plan.build(s, smoke_only=True)), 3)
+        self.assertEqual(len(plan.build(s, smoke_only=True)), 4)
 
     def test_sft_sessions_pair_seed_with_draw(self):
-        for k, seed in ((2, 42), (6, 123), (7, 2024)):
+        for k, seed in ((2, 42), (3, 123), (4, 2024), (5, 42), (6, 123), (7, 2024)):
             s = plan.load(CONF / f"c2_s{k}.json")
             self.assertEqual(s["draws"], [seed]); self.assertEqual(s["sft"]["seeds"], [seed])
             jobs = {j.id: j for j in plan.build(s)}
             j = jobs[f"sft_s{seed}_f0"]
             self.assertEqual(j.requires, ["gate_sft"])
+            self.assertEqual(jobs["gate_sft"].requires, ["gate_scorer"])
             self.assertEqual(len(j.after), 5)
             self.assertIn(f"sft_s{seed}_f4", jobs[f"score_d{seed}"].after)
             self.assertEqual(s["sft"]["candidates"][0]["quant"], "4bit")
 
     def test_gated_families_have_fallbacks_and_gptoss_is_optional(self):
-        s3, s4, s8 = (plan.load(CONF / f"c2_s{k}.json") for k in (3, 4, 8))
+        s3, s4, s8 = (plan.load(CONF / f"c2_s{k}.json") for k in (9, 10, 11))
         self.assertEqual([c["hf"] for c in s3["families"]["llama8b"]["candidates"]],
                          ["meta-llama/Llama-3.1-8B-Instruct", "mistralai/Mistral-7B-Instruct-v0.3"])
         self.assertEqual(s4["families"]["aya8b"]["candidates"][1]["hf"], "Qwen/Qwen2.5-7B-Instruct")
@@ -396,7 +397,7 @@ class ScriptAndManifest(unittest.TestCase):
     def test_manifest(self):
         y = (ROOT / "kaggle-run.yml").read_text()
         self.assertIn('run: "STAGE=c2 bash run_kaggle.sh {session}"', y)
-        self.assertIn("sessions: 8", y); self.assertIn("budget_hours: 9", y)
+        self.assertIn("sessions: 14", y); self.assertIn("budget_hours: 9", y)
         self.assertIn('secrets: ["HF_TOKEN"]', y)
         for k in SESSIONS:
             self.assertTrue((CONF / f"c2_s{k}.json").exists())
@@ -415,28 +416,21 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(config.BAN_LEX, "oracle_lex_tagger")
         self.assertIn("oracle_lex_tagger", summary.ORACLE_ARMS); self.assertIn("ban_gold", summary.ORACLE_ARMS)
 
-    def test_s3_llama_waits_for_all_14b_jobs(self):
-        s = plan.load(CONF / "c2_s3.json")
-        jobs = {j.id: j for j in plan.build(s)}
-        for jid in ("gate_llama8b", "dec_llama8b_d42_sh0"):
-            self.assertIn("gate_qwen14b", jobs[jid].after)
-            self.assertIn("dec_qwen14b_d2024_sh1", jobs[jid].after)
-        self.assertNotIn("gate_llama8b", jobs["dec_qwen14b_d42_sh0"].after)
 
     def test_same_session_reference_and_fallback_rules(self):
-        for k in (3, 4, 8):
+        for k in (8, 9, 10, 11, 14):
             s = plan.load(CONF / f"c2_s{k}.json")
             self.assertEqual(s["families"]["qwen7b_ref"]["arms"], ["ban_tagger"])
-        s4 = plan.load(CONF / "c2_s4.json")
+        s4 = plan.load(CONF / "c2_s10.json")
         self.assertTrue(s4["families"]["aya8b"]["skip_if_fallback"])
         self.assertEqual(s4["stop_session_if_fallback"], ["gate_aya8b"])
-        s5 = plan.load(CONF / "c2_s5.json")
+        s5 = plan.load(CONF / "c2_s12.json")
         self.assertEqual(s5["taggers"]["xlmr"]["train_seed_offset"], 1000)  # explicit noise rerun: other seed
-        for k in (1, 3, 4, 8):
+        for k in (1, 2, 5, 8, 9, 10, 11, 13, 14):
             self.assertNotIn("train_seed_offset", plan.load(CONF / f"c2_s{k}.json")["taggers"]["xlmr"])
 
     def test_gptoss_guarded(self):
-        s8 = plan.load(CONF / "c2_s8.json")
+        s8 = plan.load(CONF / "c2_s11.json")
         g = s8["families"]["gptoss20b"]
         self.assertTrue(all(c["require_quantized"] for c in g["candidates"]))
         self.assertEqual(g["candidates"][0]["dtype"], "float16")
@@ -545,7 +539,7 @@ class DriverLoop(unittest.TestCase):
         self.assertGreaterEqual(zips, n_jobs)
 
     def test_gate_time_limit_then_graceful_stop(self):
-        d, rc, _ = self._run("c2_s8.json", hang=("gate_gptoss20b",))
+        d, rc, _ = self._run("c2_s11.json", hang=("gate_gptoss20b",))
         self.assertEqual(rc, 0)
         self.assertEqual(d.state["gate_gptoss20b"]["status"], "failed")
         self.assertEqual(d.state["gate_gptoss20b"]["cand"], 1)  # both candidates tried
@@ -581,7 +575,8 @@ class DriverDeadline(unittest.TestCase):
                 os.environ.clear(); os.environ.update(env)
             d.start_ready()  # every prior is far above 60 s / 1.3: nothing may start, nothing is launched
             self.assertFalse(d.running)
-            self.assertEqual(d.state["gate_tagger_xlmr"]["status"], "skipped_deadline")
+            self.assertEqual(d.state["gate_scorer"]["status"], "skipped_deadline")
+            self.assertEqual(d.state["gate_tagger_xlmr"]["status"], "skipped")  # needs the scorer gate
             self.assertEqual(d.state["tag_xlmr_s42_f0"]["status"], "skipped")  # its gate did not run
             self.assertEqual(d.exit_code(), 0)  # a budget stop is not a failure
 

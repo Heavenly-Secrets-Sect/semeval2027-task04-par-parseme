@@ -75,7 +75,7 @@ def load_model(spec, lcfg):
     return model, tok
 
 
-def train(model, tok, exs, lcfg, seed, max_steps=None, log=print):
+def train(model, tok, exs, lcfg, seed, max_steps=None, log=print, pad_first_to=0):
     """Plain loop: AdamW, linear warmup/decay, fp16 autocast, GradScaler, grad clip 1.0. Returns info."""
     import torch
     from transformers import get_linear_schedule_with_warmup
@@ -100,6 +100,8 @@ def train(model, tok, exs, lcfg, seed, max_steps=None, log=print):
     for i, mbi in enumerate(micro):
         part = [exs[j] for j in mbi]
         L = max(len(x[0]) for x in part)
+        if i == 0 and pad_first_to:  # smoke: the first micro-batch at the REAL max length (memory, train mode)
+            L = max(L, int(pad_first_to))
         ids = torch.full((len(part), L), pad, dtype=torch.long)
         lab = torch.full((len(part), L), -100, dtype=torch.long)
         att = torch.zeros((len(part), L), dtype=torch.long)
@@ -133,6 +135,19 @@ def train(model, tok, exs, lcfg, seed, max_steps=None, log=print):
             "skipped_opt_steps": int(skipped), "train_s": time.time() - t0}
 
 
+def training_ok(info, lcfg, smoke):
+    """(ok, reason). Finite loss everywhere that matters; a full run must end below `loss_ratio_max` x its start
+    (c2-r1: 1.02 -> 0.30, i.e. 0.29) and below `loss_abs_max`; the smoke (2 steps) only needs finite losses."""
+    if not math.isfinite(info["loss_last"]) or info["nonfinite_micro"] > max(5, 0.2 * info["n_micro"]):
+        return False, f"non-finite loss ({info['nonfinite_micro']} micro-batches)"
+    if smoke:
+        return True, "smoke: finite"
+    r, a = float(lcfg.get("loss_ratio_max", 0.7)), float(lcfg.get("loss_abs_max", 0.8))
+    if not (info["loss_last"] <= r * info["loss_first"] and info["loss_last"] <= a):
+        return False, f"loss {info['loss_first']:.3f} -> {info['loss_last']:.3f} (need <= {r} x start and <= {a})"
+    return True, "ok"
+
+
 def run(scfg, seed, fold, root, spec, smoke=False):
     """One (seed, fold) job. Exit codes: 0 ok, 11 non-finite training loss (smoke gate: the session switches to the
     fallback model)."""
@@ -155,11 +170,27 @@ def run(scfg, seed, fold, root, spec, smoke=False):
             exs.append(e)
     print(f"[sft] seed {seed} fold {fold}: {len(exs)} examples ({dropped} over max_len dropped), model load {load_s:.0f}s",
           flush=True)
-    info = train(model, tok, exs, lcfg, seed, max_steps=(5 if smoke else None))
-    info.update(n_examples=len(exs), dropped_long=dropped, load_s=load_s, hf=spec["hf"], seed=seed, fold=fold)
-    print(f"[sft] trained: loss {info['loss_first']:.3f} -> {info['loss_last']:.3f}, {info['s_per_micro']:.2f}s/micro, "
-          f"non-finite {info['nonfinite_micro']}, skipped steps {info['skipped_opt_steps']}", flush=True)
-    bad = not math.isfinite(info["loss_last"]) or info["nonfinite_micro"] > max(5, 0.2 * info["n_micro"])
+    smoke_steps = int(lcfg.get("smoke_steps", 2))
+    attempts = []
+    for attempt in range(1 if smoke else 2):  # hardening rule 5: a run whose loss does not fall is retried once
+        if attempt:
+            del model
+            torch.cuda.empty_cache()
+            model, tok = load_model(spec, lcfg)
+        info = train(model, tok, exs, lcfg, seed + 7 * attempt, max_steps=(smoke_steps if smoke else None),
+                     pad_first_to=(lcfg.get("max_len", 256) if smoke else 0))
+        info.update(n_examples=len(exs), dropped_long=dropped, load_s=load_s, hf=spec["hf"], seed=seed, fold=fold,
+                    attempt=attempt, seed_offset=7 * attempt)
+        print(f"[sft] trained: loss {info['loss_first']:.3f} -> {info['loss_last']:.3f}, {info['s_per_micro']:.2f}s/micro, "
+              f"non-finite {info['nonfinite_micro']}, skipped steps {info['skipped_opt_steps']}", flush=True)
+        info["training_ok"], info["training_check"] = training_ok(info, lcfg, smoke)
+        attempts.append(dict(info))
+        if info["training_ok"]:
+            break
+        print(f"[sft] !!!!!! training check failed ({info['training_check']}); "
+              f"{'retrying with seed offset 7' if attempt == 0 and not smoke else 'FAILED_TRAINING'}", flush=True)
+    info["attempts"] = attempts
+    bad = not info["training_ok"]
     # ---- decode the held-out sentences of draw <seed> (out-of-fold) ----
     model.eval()
     model.gradient_checkpointing_disable()
@@ -168,8 +199,9 @@ def run(scfg, seed, fold, root, spec, smoke=False):
     slug = config.slug(spec["name"])
     draw_dir = root / "draws" / f"seed{seed}"
     span_file = assemble.tagger_dir(root, lcfg.get("tagger", "xlmr"), seed) / "spans.json"
+    from .jobs import gen_budget
     cfg = config.merge(config.DEFAULTS, {"seed": seed, "n_per_lang": scfg.get("n_per_lang", 25), "gen_batch": 8,
-                                         "max_new_tokens": 96, "models": [spec],
+                                         **gen_budget(lcfg), "models": [spec],
                                          "span_files": {SFT_BAN: str(span_file)} if span_file.exists() else {}})
     arms = [a for a in lcfg.get("arms", [SFT_ZS, SFT_BAN]) if a != SFT_BAN or span_file.exists() or smoke]
     if smoke:  # the gate exercises the span-file code path with gold spans (the tagger may not have run yet)
@@ -202,9 +234,42 @@ def run(scfg, seed, fold, root, spec, smoke=False):
     del chat, model
     torch.cuda.empty_cache()
     if bad:
-        print("[sft] !!!!!! NON-FINITE TRAINING LOSS", flush=True)
+        print(f"[sft] !!!!!! FAILED_TRAINING: {info['training_check']}", flush=True)
         return 11
     if smoke and not all(o["preds"] and all(p.strip() for p in o["preds"]) for o in dec.values()):
         print("[sft] SMOKE FAILED: empty decoded outputs", flush=True)
         return 12
+    if smoke:  # the REAL scorer and validator on the smoke outputs (c2-r1: SFT sessions met the scorer after 2.8 h)
+        probs = smoke_score(root, slug, items, dec)
+        if probs:
+            print("[sft] SMOKE FAILED: " + "; ".join(probs), flush=True)
+            return 12
     return 0
+
+
+def smoke_score(root, slug, items, dec):
+    """BERTScore (official evaluate.py) + validator + truncation check on the smoke outputs of every arm (FR)."""
+    import tempfile
+    from .. import metrics
+    from .jobs import MAX_SMOKE_TRUNC, validator_problems
+    probs, res = [], {}
+    by = {it["source_sent_id"]: it for it in items["FR"]}
+    tmp = Path(tempfile.mkdtemp(prefix="c2_sft_smoke_"))
+    for key, o in dec.items():
+        its = [by[s] for s in o["sids"]]
+        gp, pp = tmp / "gold.json", tmp / "pred.json"
+        data.write_json(gp, its)
+        data.write_predictions(pp, data.to_blind(its), o["preds"])
+        probs += [f"{key}: {p}" for p in validator_problems(pp, its)]
+        r = metrics.evaluate(gp, pp, False, per_sentence=True)
+        res[key] = r["bertscore"]
+        if not math.isfinite(r["bertscore"]):
+            probs.append(f"{key}: non-finite BERTScore")
+        fl = [p.get("truncated") for p in o["per"] if p.get("truncated") is not None]
+        if fl and sum(fl) / len(fl) > MAX_SMOKE_TRUNC:
+            probs.append(f"{key}: {sum(fl)}/{len(fl)} outputs truncated")
+    f = Path(root) / "smoke" / f"sft_{slug}_score.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"bertscore": res, "problems": probs}, indent=1), encoding="utf-8")
+    print(f"[sft] smoke BERTScore {res}", flush=True)
+    return probs

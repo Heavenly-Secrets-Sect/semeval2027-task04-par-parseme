@@ -1,14 +1,21 @@
 {
  "id": "c2_s7",
  "cycle": "C2",
+ "round": "c2-r2",
  "session": 7,
- "_note": "s7: QLoRA-SFT of Qwen2.5-7B-Instruct on the train paraphrase pairs, training seed 2024, 5 folds (out-of-fold decoding of draw 2024): sft_zs and sft_ban_tagger (XLM-R tagger retrained here, seed 2024)",
+ "_note": "s7: QLoRA-SFT Llama-3.1-8B-Instruct (gated, HF_TOKEN), training seed 2024, 5 folds, out-of-fold decoding of draw 2024: sft_zs, sft_ban_tagger under model dir llama-3.1-8b-sft (EXPLORATORY second SFT row)",
  "draws": [
   2024
  ],
  "n_per_lang": 25,
  "n_folds": 5,
  "fold_seed": 0,
+ "gen_budget": {
+  "max_new_tokens": 512,
+  "mnt_ratio": 2.5,
+  "mnt_floor": 64,
+  "mnt_extra": 0
+ },
  "taggers": {
   "xlmr": {
    "hf": "FacebookAI/xlm-roberta-large",
@@ -23,7 +30,7 @@
    "patience": 3,
    "inner_dev": 0.1,
    "collapse_f1": 0.2,
-   "est_s": 480,
+   "est_s": 330,
    "optional": false
   }
  },
@@ -37,15 +44,10 @@
  "sft": {
   "candidates": [
    {
-    "name": "qwen2.5-7b-sft",
-    "hf": "Qwen/Qwen2.5-7B-Instruct",
-    "quant": "4bit"
-   },
-   {
-    "name": "qwen2.5-3b-sft",
-    "hf": "Qwen/Qwen2.5-3B-Instruct",
-    "quant": "none",
-    "note": "fallback if fp16 QLoRA of the 7B gives non-finite loss (PAPER_PLAN R3)"
+    "name": "llama-3.1-8b-sft",
+    "hf": "meta-llama/Llama-3.1-8B-Instruct",
+    "quant": "4bit",
+    "note": "gated (HF_TOKEN); second SFT model, extra paradigm row (exploratory); no fallback"
    }
   ],
   "seeds": [
@@ -64,8 +66,15 @@
    "sft_ban_tagger"
   ],
   "tagger": "xlmr",
-  "est_s": 3000,
-  "optional": false
+  "est_s": 3400,
+  "optional": false,
+  "max_new_tokens": 512,
+  "mnt_ratio": 2.5,
+  "mnt_floor": 64,
+  "mnt_extra": 0,
+  "smoke_steps": 2,
+  "loss_ratio_max": 0.7,
+  "loss_abs_max": 0.8
  },
  "rescore_org": false
 }

@@ -318,23 +318,39 @@ case "$STAGE" in
     echo "== HF cache: ${HF_HUB_CACHE:-default}; free disk: $(df -h "${HF_HOME:-$HOME}" 2>/dev/null | tail -1)"
     get_data
     if [ "${SKIP_PIP:-0}" != "1" ]; then
-      $PY -m pip install -q -U "transformers>=4.56" accelerate "bitsandbytes>=0.45" peft sentence-transformers \
-        huggingface_hub bert-score regex jsonschema spacy sudachipy sudachidict_core
-      $PY -m pip install -q lingua-language-detector || echo "lingua unavailable: trying langid" >&2
-      $PY -m pip install -q langid || echo "langid unavailable: language-ID may fall back to the script check" >&2
-      $PY -m pip install -q protobuf sentencepiece || echo "WARN protobuf/sentencepiece install failed (mDeBERTa tokenizer)" >&2
-      # gpt-oss MXFP4 needs triton>=3.4 + kernels, else transformers dequantises to bf16 (~40 GB): s8 only; the gate
-      # then asserts the experts are still quantised and on GPU, and the session stops gracefully otherwise
-      if grep -q gpt-oss "$REPO_DIR/$CFG"; then
-        TRV=$($PY -c "import triton; print(triton.__version__)" 2>/dev/null || echo "")
-        $PY -m pip install -q kernels "triton>=3.4" || echo "WARN kernels/triton>=3.4 not installed: gpt-oss will be skipped by its gate" >&2
-        if ! $PY -c "import torch; (torch.ones(2, device='cuda') * 2).sum().item()" >/dev/null 2>&1; then
-          echo "!!!!!! torch broken after the triton upgrade: restoring triton ${TRV:-?} (gpt-oss gate will then skip)" >&2
-          [ -n "$TRV" ] && $PY -m pip install -q "triton==$TRV" || true
+      # hardening: exact pins, never -U (c2-r1 died on an -U upgrade of huggingface_hub); a failed install stops the
+      # session at once; the full `pip freeze` goes into the result zip
+      PIPLOG="$WORK/pip_install.log"
+      $PY -m pip install -q -r "$REPO_DIR/requirements-kaggle-c2.txt" >"$PIPLOG" 2>&1 || {
+        tail -30 "$PIPLOG" >&2; echo "!!!!!! pip install of requirements-kaggle-c2.txt failed" >&2; exit 5; }
+      grep -iE "error|incompatible" "$PIPLOG" || true
+      $PY -m spacy download ja_core_news_sm >>"$PIPLOG" 2>&1 || { echo "!!!!!! ja_core_news_sm download failed" >&2; exit 5; }
+      $PY -c "import google.protobuf, sentencepiece" 2>/dev/null || echo "WARN protobuf/sentencepiece missing in the image: the mDeBERTa gate will show it" >&2
+      if grep -q gpt-oss "$REPO_DIR/$CFG"; then  # gpt-oss MXFP4 kernels need triton >= 3.4 (log; pinned install only if older)
+        TRV=$($PY -c "import triton; print(triton.__version__)" 2>/dev/null || echo "0")
+        echo "== triton $TRV"
+        if ! $PY -c "import sys; v=tuple(int(x) for x in '$TRV'.split('.')[:2]); sys.exit(0 if v >= (3, 4) else 1)"; then
+          $PY -m pip install -q "triton==3.5.0" >>"$PIPLOG" 2>&1 || echo "WARN triton==3.5.0 not installed: the gpt-oss gate will fail" >&2
+          $PY -c "import torch; (torch.ones(2, device='cuda') * 2).sum().item()" >/dev/null 2>&1 || {
+            echo "!!!!!! torch broken after the triton install: restoring triton $TRV" >&2; $PY -m pip install -q "triton==$TRV" || true; }
         fi
       fi
-      $PY -m spacy download ja_core_news_sm
     fi
+    $PY -m pip freeze > "$WORK/pip_freeze.txt" 2>/dev/null || true
+    # every pin must be what is installed (a resolver side effect would otherwise go unnoticed)
+    $PY - "$REPO_DIR/requirements-kaggle-c2.txt" <<'PYEOF' || { echo "!!!!!! installed versions differ from the pins" >&2; exit 5; }
+import sys, re
+from importlib.metadata import version
+bad = []
+for line in open(sys.argv[1]):
+    m = re.match(r"\s*([A-Za-z0-9_.-]+)==([^\s#]+)", line)
+    if m:
+        got = version(m.group(1))
+        print(f"== pin {m.group(1)}=={m.group(2)} installed {got}")
+        if got != m.group(2):
+            bad.append(m.group(1))
+sys.exit(1 if bad else 0)
+PYEOF
     cd "$REPO_DIR"
     export PYTHONPATH=src
     SMOKE=(); [ "$STAGE" = "c2_smoke" ] && SMOKE=(--smoke-only)

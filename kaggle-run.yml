@@ -1,17 +1,20 @@
 # Run manifest for the message-talisman Kaggle bot (see message-talisman/docs/kaggle-ci).
 notebook: par-parseme-ci        # dedicated CI slug; never reuse a hand-run notebook
-# C2 (release c2-r1; smoke round c2-r0 = same manifest with STAGE=c2_smoke). Session -> configs/c2_s<k>.json:
-#  1 XLM-R tagger x3 seeds + Qwen2.5-7B z3 / ban_tagger, oracle rows ban_gold / oracle_lex_tagger + organizers' rescoring (~2.7 h)
-#  2 QLoRA-SFT Qwen2.5-7B seed 42, 5 folds, + tagger seed 42 (~3.1 h)     6 same, seed 123     7 same, seed 2024
-#  3 Qwen2.5-14B, then Llama-3.1-8B (fallback Mistral-7B): z3 + ban_tagger, + same-session Qwen2.5-7B ban_tagger (~5.2 h)
-#  4 Aya-Expanse-8B z3 + ban_tagger + Qwen2.5-7B reference; stops if Aya is unavailable (~3.1 h)
-#  5 noise rerun of Qwen2.5-7B ban_tagger (tagger seed + 1000) + mDeBERTa-v3 tagger arm (~3.5 h)
-#  8 gpt-oss-20b ban_tagger on both T4s IF its smoke gate passes (MXFP4 on GPU), else graceful stop (~6.8 h)
-sessions: 8
+# C2 round 2 (release c2-r2). Every session starts with its OWN self-smoke (scorer + validator on CPU, then one gate per
+# model family: load -> train steps in train mode at the real length/micro-batch -> predict -> BERTScore + validator)
+# and exits 7 within minutes on any failure; then the real jobs. Session -> configs/c2_s<k>.json (planned h, priors):
+#  1 XLM-R tagger x3 + Qwen2.5-7B z3 (RERUN, new token budget), ban_tagger, ORACLE ban_gold / oracle_lex_tagger, org rescore (3.0)
+#  2/3/4  QLoRA-SFT Qwen2.5-7B seeds 42/123/2024: sft_zs, sft_ban_tagger (3.0 each)
+#  5/6/7  QLoRA-SFT Llama-3.1-8B-Instruct seeds 42/123/2024 (gated): sft_zs, sft_ban_tagger, exploratory row (3.3 each)
+#  8 Qwen2.5-14B z3 + ban_tagger + Qwen2.5-7B ref (5.3)   9 Llama-3.1-8B z3 + ban_tagger + ref (3.4)
+# 10 Aya-Expanse-8B z3 + ban_tagger + ref (3.6)           11 gpt-oss-20b + tagger ban, draws 42/123 + ref (4.7)
+# 12 noise rerun (tagger seed + 1000) + mDeBERTa tagger (3.7)   13 draws 7/99: z3, ban_tagger, ban_gold (2.2)
+# 14 gpt-oss-20b + tagger ban, draw 2024 + ref (2.8)
+sessions: 14
 accelerator: gpu       # 2 x Tesla T4
 internet: true         # clone the repo, pip, models
 budget_hours: 9        # Kaggle hard limit = 9.5 h; the driver starts nothing that would end after T0 + 7.75 h
-est_hours: 7           # per-session maximum (s8); the others plan 2.7-5.2 h (priors, unmeasured for the new jobs)
+est_hours: 6           # per-session maximum planned 5.3 h (s8); priors x1.5 for the longer token budget
 secrets: ["HF_TOKEN"]  # gated Llama-3.1 / Aya: read once by the driver for downloads, never passed to a job
 setup: ""
 run: "STAGE=c2 bash run_kaggle.sh {session}"

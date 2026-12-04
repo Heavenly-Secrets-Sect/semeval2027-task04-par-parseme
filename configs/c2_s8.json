@@ -1,8 +1,9 @@
 {
  "id": "c2_s8",
  "cycle": "C2",
+ "round": "c2-r2",
  "session": 8,
- "_note": "s8: gpt-oss-20b (the organizers' baseline family, smaller sibling) on both T4s from its MXFP4 checkpoint, zero-shot + ban_tagger (XLM-R spans retrained here), IF its smoke gate passes; otherwise every gpt-oss job is skipped and the session exits 0 with the tagger only",
+ "_note": "s8: Qwen2.5-14B-Instruct 4-bit z3_zs_ban + ban_tagger, same-session Qwen2.5-7B ban_tagger reference (identical spans, rule d)",
  "draws": [
   42,
   123,
@@ -11,6 +12,12 @@
  "n_per_lang": 25,
  "n_folds": 5,
  "fold_seed": 0,
+ "gen_budget": {
+  "max_new_tokens": 512,
+  "mnt_ratio": 2.5,
+  "mnt_floor": 64,
+  "mnt_extra": 0
+ },
  "taggers": {
   "xlmr": {
    "hf": "FacebookAI/xlm-roberta-large",
@@ -27,11 +34,35 @@
    "patience": 3,
    "inner_dev": 0.1,
    "collapse_f1": 0.2,
-   "est_s": 480,
+   "est_s": 330,
    "optional": false
   }
  },
  "families": {
+  "qwen14b": {
+   "candidates": [
+    {
+     "name": "qwen2.5-14b",
+     "hf": "Qwen/Qwen2.5-14B-Instruct",
+     "quant": "4bit",
+     "note": "ungated, apache-2.0"
+    }
+   ],
+   "arms": [
+    "z3_zs_ban",
+    "ban_tagger"
+   ],
+   "est_s": 3600,
+   "gate_est_s": 1500,
+   "gen_batch": 4,
+   "max_new_tokens": 512,
+   "gpus": 1,
+   "shards": 2,
+   "optional": true,
+   "mnt_ratio": 2.5,
+   "mnt_floor": 64,
+   "mnt_extra": 0
+  },
   "qwen7b_ref": {
    "candidates": [
     {
@@ -44,64 +75,16 @@
    "arms": [
     "ban_tagger"
    ],
-   "est_s": 500,
+   "est_s": 750,
    "gate_est_s": 600,
    "gen_batch": 8,
-   "max_new_tokens": 96,
+   "max_new_tokens": 512,
    "gpus": 1,
    "shards": 2,
-   "optional": false
-  },
-  "gptoss20b": {
-   "candidates": [
-    {
-     "name": "gpt-oss-20b",
-     "hf": "openai/gpt-oss-20b",
-     "quant": "none",
-     "dtype": "float16",
-     "device_map": "auto",
-     "max_memory": {
-      "0": "13GiB",
-      "1": "13GiB"
-     },
-     "chat_kwargs": {
-      "reasoning_effort": "low"
-     },
-     "final_channel": true,
-     "note": "MXFP4 experts kept quantised, rest fp16 (T4 has no native bf16)",
-     "probe_tokens": 300,
-     "require_quantized": true
-    },
-    {
-     "name": "gpt-oss-20b",
-     "hf": "openai/gpt-oss-20b",
-     "quant": "none",
-     "dtype": "auto",
-     "device_map": "auto",
-     "max_memory": {
-      "0": "13GiB",
-      "1": "13GiB"
-     },
-     "chat_kwargs": {
-      "reasoning_effort": "low"
-     },
-     "final_channel": true,
-     "note": "second try: checkpoint dtype (bf16 non-expert weights)",
-     "probe_tokens": 300,
-     "require_quantized": true
-    }
-   ],
-   "arms": [
-    "ban_tagger"
-   ],
-   "est_s": 5000,
-   "gate_est_s": 1800,
-   "gen_batch": 4,
-   "max_new_tokens": 512,
-   "gpus": 2,
-   "shards": 1,
-   "optional": true,
-   "gate_timeout_s": 2400
+   "optional": false,
+   "mnt_ratio": 2.5,
+   "mnt_floor": 64,
+   "mnt_extra": 0
   }
  },
  "span_arms": {
@@ -111,8 +94,5 @@
   "sft_ban_tagger": "xlmr"
  },
  "sft": null,
- "rescore_org": false,
- "stop_session_if_failed": [
-  "gate_gptoss20b"
- ]
+ "rescore_org": false
 }

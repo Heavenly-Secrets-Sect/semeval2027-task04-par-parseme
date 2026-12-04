@@ -1,0 +1,104 @@
+{
+ "id": "c2_s9",
+ "cycle": "C2",
+ "round": "c2-r2",
+ "session": 9,
+ "_note": "s9: Llama-3.1-8B-Instruct (gated, HF_TOKEN; fallback Mistral-7B logged as FALLBACK) z3_zs_ban + ban_tagger, same-session Qwen2.5-7B ban_tagger reference",
+ "draws": [
+  42,
+  123,
+  2024
+ ],
+ "n_per_lang": 25,
+ "n_folds": 5,
+ "fold_seed": 0,
+ "gen_budget": {
+  "max_new_tokens": 512,
+  "mnt_ratio": 2.5,
+  "mnt_floor": 64,
+  "mnt_extra": 0
+ },
+ "taggers": {
+  "xlmr": {
+   "hf": "FacebookAI/xlm-roberta-large",
+   "seeds": [
+    42,
+    123,
+    2024
+   ],
+   "lr": 2e-05,
+   "epochs": 10,
+   "batch": 16,
+   "max_len": 160,
+   "fp16": true,
+   "patience": 3,
+   "inner_dev": 0.1,
+   "collapse_f1": 0.2,
+   "est_s": 330,
+   "optional": false
+  }
+ },
+ "families": {
+  "llama8b": {
+   "candidates": [
+    {
+     "name": "llama-3.1-8b",
+     "hf": "meta-llama/Llama-3.1-8B-Instruct",
+     "quant": "4bit",
+     "note": "gated: needs the owner's licence acceptance + HF_TOKEN"
+    },
+    {
+     "name": "mistral-7b-v0.3",
+     "hf": "mistralai/Mistral-7B-Instruct-v0.3",
+     "quant": "4bit",
+     "note": "fallback"
+    }
+   ],
+   "arms": [
+    "z3_zs_ban",
+    "ban_tagger"
+   ],
+   "est_s": 1350,
+   "gate_est_s": 900,
+   "gen_batch": 8,
+   "max_new_tokens": 512,
+   "gpus": 1,
+   "shards": 2,
+   "optional": true,
+   "mnt_ratio": 2.5,
+   "mnt_floor": 64,
+   "mnt_extra": 0
+  },
+  "qwen7b_ref": {
+   "candidates": [
+    {
+     "name": "qwen2.5-7b",
+     "hf": "Qwen/Qwen2.5-7B-Instruct",
+     "quant": "4bit",
+     "note": "same-span reference for the generator comparison (rule d)"
+    }
+   ],
+   "arms": [
+    "ban_tagger"
+   ],
+   "est_s": 750,
+   "gate_est_s": 600,
+   "gen_batch": 8,
+   "max_new_tokens": 512,
+   "gpus": 1,
+   "shards": 2,
+   "optional": false,
+   "mnt_ratio": 2.5,
+   "mnt_floor": 64,
+   "mnt_extra": 0
+  }
+ },
+ "span_arms": {
+  "ban_tagger": "xlmr",
+  "oracle_lex_tagger": "xlmr+lex",
+  "ban_tagger_mdeb": "mdeb",
+  "sft_ban_tagger": "xlmr"
+ },
+ "sft": null,
+ "rescore_org": false
+}

@@ -7,7 +7,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-COMMON_MODELS = ["bert-base-multilingual-cased", "sentence-transformers/LaBSE", "intfloat/multilingual-e5-base"]
+COMMON_MODELS = ["google-bert/bert-base-multilingual-cased", "sentence-transformers/LaBSE", "intfloat/multilingual-e5-base"]
 
 
 @dataclass
@@ -31,7 +31,7 @@ def load(path):
 
 
 def priors(scfg):
-    p = {"mp": 300, "rescore": 900, "score": 600, "gate:sft": 1500}
+    p = {"mp": 300, "rescore": 1200, "score": 900, "gate:sft": 1500, "gate:scorer": 120}
     for t, tc in scfg.get("taggers", {}).items():
         p[f"tag:{t}"] = tc.get("est_s", 480)
         p[f"gate:tagger:{t}"] = 420
@@ -46,20 +46,23 @@ def priors(scfg):
 def build(scfg, smoke_only=False):
     k = scfg.get("n_folds", 5)
     draws = scfg["draws"]
-    jobs = []
-    # ---- smoke gates (fail fast) ----
+    # ---- self-smoke of the session (fail fast): the REAL scorer + validator first (CPU, seconds; c2-r1 lost every
+    # session to a scorer download), then one gate per model family (load -> train steps in train mode at the real
+    # length / micro-batch -> predict -> BERTScore + validator), all before any real job ----
+    jobs = [Job("gate_scorer", "gate:scorer", ["scorer-gate"], gpus=0, gate="scorer")]
+    sg = ["gate_scorer"]
     for t, tc in scfg.get("taggers", {}).items():
         jobs.append(Job(f"gate_tagger_{t}", f"gate:tagger:{t}", ["tagger", "--tagger", t, "--seed", "42", "--fold", "0",
                                                                    "--smoke"],
-                        models=[tc["hf"]], optional=tc.get("optional", False), gate=f"tagger:{t}"))
+                        models=[tc["hf"]], optional=tc.get("optional", False), gate=f"tagger:{t}", requires=sg))
     if scfg.get("sft"):
         sc = scfg["sft"]
         jobs.append(Job("gate_sft", "gate:sft", ["sft-gate"], gate="sft", candidates=sc["candidates"],
-                        optional=sc.get("optional", False)))
+                        optional=sc.get("optional", False), requires=sg))
     for f, fc in scfg.get("families", {}).items():
         jobs.append(Job(f"gate_{f}", f"gate:{f}", ["gate", "--family", f], gpus=fc.get("gpus", 1), gate=f,
                         candidates=fc["candidates"], optional=fc.get("optional", False),
-                        max_s=fc.get("gate_timeout_s", 0)))
+                        max_s=fc.get("gate_timeout_s", 0), requires=sg))
     jobs.append(Job("mp", "mp", ["mp"]))
     if smoke_only:
         return _serialize_families(scfg, jobs)

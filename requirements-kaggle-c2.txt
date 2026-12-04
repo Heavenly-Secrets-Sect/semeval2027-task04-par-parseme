@@ -1,0 +1,18 @@
+# Exact pins for the C2 stage on Kaggle (installed by run_kaggle.sh with `pip install -r`, NEVER -U).
+# Source: c2-r1 (2026-12-03 ~19:30 UTC) ran `pip install -U` and so got the newest release of each package; these are
+# the PyPI releases that were newest at that moment (checked on PyPI metadata 2026-12-04). That environment trained the
+# XLM-R/mDeBERTa taggers, QLoRA-SFT (3 x 5 folds) and decoded Qwen2.5-7B/14B without error; it failed only on the
+# legacy BERTScore alias (fixed in metrics.py: google-bert/bert-base-multilingual-cased, num_layers 9).
+# transformers 5.25.1 requires huggingface-hub>=2.4,<3 and kernels>=0.19.1,<0.20, so hub stays 2.5.0 (pinned).
+# torch, numpy, spacy, sudachipy, jsonschema, regex: Kaggle image defaults (not installed; versions logged in pip_freeze.txt).
+transformers==5.25.1
+tokenizers==0.23.3
+huggingface_hub==2.5.0
+accelerate==1.16.0
+bitsandbytes==0.50.2
+peft==0.22.0
+sentence-transformers==6.3.0
+kernels==0.19.1
+bert-score==0.3.13
+lingua-language-detector==2.2.0
+langid==1.1.6

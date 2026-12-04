@@ -86,12 +86,17 @@ class Chat:
 
     def generate(self, convs, max_new_tokens=96, sample=False, n=1, temperature=0.8, top_p=0.95,
                  bans=None, bs=8, seed=0):
-        """Return, for each conversation, a list of n cleaned-by-caller raw strings."""
+        """Return, for each conversation, a list of n cleaned-by-caller raw strings.
+        max_new_tokens: an int, or one budget per conversation (C2: language-aware, the batch uses its largest).
+        After the call, self.last_truncated holds one flag per conversation: True if (any of) its sequence(s) used
+        the whole token budget without ending (the output was cut)."""
         out = []
+        self.last_truncated = []
         for i in range(0, len(convs), bs):
             part = convs[i:i + bs]
             b = bans[i:i + bs] if bans else None
-            out += self._gen_batch(part, b, max_new_tokens, sample, n, temperature, top_p, seed + i)
+            mnt = max(max_new_tokens[i:i + bs]) if isinstance(max_new_tokens, (list, tuple)) else max_new_tokens
+            out += self._gen_batch(part, b, int(mnt), sample, n, temperature, top_p, seed + i)
         return out
 
     def _gen_batch(self, convs, bans, mnt, sample, n, temperature, top_p, seed):
@@ -111,12 +116,20 @@ class Chat:
                 kw["logits_processor"] = LogitsProcessorList([BanProcessor(bans, n if sample else 1)])
             with torch.no_grad():
                 gen = self.model.generate(**enc, **kw)
+            new_tok = gen[:, enc["input_ids"].shape[1]:]
+            k = n if sample else 1
+            ends = {t for t in (self.tok.eos_token_id, self.tok.pad_token_id) if t is not None}
+            gc_ids = getattr(getattr(self.model, "generation_config", None), "eos_token_id", None)
+            ends |= set(gc_ids if isinstance(gc_ids, (list, tuple)) else ([gc_ids] if gc_ids is not None else []))
+            cut = [new_tok.shape[1] >= mnt and int(new_tok[r, -1]) not in ends for r in range(new_tok.shape[0])]
+            if not hasattr(self, "last_truncated"):
+                self.last_truncated = []
+            self.last_truncated += [any(cut[j * k:(j + 1) * k]) for j in range(len(convs))]
             if self.spec.get("final_channel"):  # gpt-oss (harmony): keep only the final channel, drop the reasoning
                 texts = [final_channel(t) for t in
                          self.tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=False)]
             else:
                 texts = self.tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
-            k = n if sample else 1
             return [texts[j * k:(j + 1) * k] for j in range(len(convs))]
         except torch.cuda.OutOfMemoryError:
             if len(convs) == 1 and not (sample and n > 1):

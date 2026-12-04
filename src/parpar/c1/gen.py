@@ -1,4 +1,5 @@
 """Generation phase: extraction pass, arms 1-4 (+ steering ablation), calibration set. Resume-safe."""
+import math
 import json
 import os
 import time
@@ -70,6 +71,24 @@ def _shots(cfg, lang, it, pool, arm):
                               lang=lang if clean_only else None, ban_cfg=cfg["ban"])
 
 
+def budget_for(n_src_tokens, cfg):
+    """C2 language-aware generation budget: ratio x source tokens (KA/EL need many tokens per word), at least
+    `mnt_floor`, plus `mnt_extra` (gpt-oss reasoning channel), at most `max_new_tokens`. Without `mnt_ratio` (C1-C1c
+    configs) the fixed `max_new_tokens` is used, as before."""
+    cap = int(cfg["max_new_tokens"])
+    r = cfg.get("mnt_ratio")
+    if not r:
+        return cap
+    want = max(int(cfg.get("mnt_floor", 64)), math.ceil(float(r) * n_src_tokens)) + int(cfg.get("mnt_extra", 0))
+    return min(cap, want)
+
+
+def token_budgets(tok, cfg, texts):
+    if not cfg.get("mnt_ratio"):
+        return [int(cfg["max_new_tokens"])] * len(texts)
+    return [budget_for(len(tok(t, add_special_tokens=False)["input_ids"]), cfg) for t in texts]
+
+
 def run_simple(chat, cfg, arm, lang, items, pool, ext, bans_for=None, bs=None):
     """Arms 1, 2, 2b, 3, z3 and the steering arms: one greedy completion per sentence."""
     seed, style, k = cfg["seed"], cfg["shot_style"], cfg["n_shots"]
@@ -92,9 +111,13 @@ def run_simple(chat, cfg, arm, lang, items, pool, ext, bans_for=None, bs=None):
     if banned_arm:
         bans = [ban.build_ban(chat.tok, f, it["raw_text"], lang, cfg["ban"]) if f else None
                 for it, f in zip(items, forms_l)]
-    raw = chat.generate(convs, max_new_tokens=cfg["max_new_tokens"], bans=bans, bs=_bs(cfg))
+    mnts = token_budgets(chat.tok, cfg, [it["raw_text"] for it in items])
+    raw = chat.generate(convs, max_new_tokens=mnts, bans=bans, bs=_bs(cfg))
+    cut = list(getattr(chat, "last_truncated", []))
+    cut = cut if len(cut) == len(items) else [None] * len(items)
     preds = [clean(r[0], it["raw_text"]) for r, it in zip(raw, items)]
-    per = [{"sid": it["source_sent_id"], "raw": r[0]} for it, r in zip(items, raw)]
+    per = [{"sid": it["source_sent_id"], "raw": r[0], "max_new_tokens": m, "truncated": c}
+           for it, r, m, c in zip(items, raw, mnts, cut)]
     if banned_arm:
         for p, sp, f, b in zip(per, spans, forms_l, bans):
             p.update(span=sp, forms=f, n_banned=len(b["single"]) + len(b["pair"]) if b else 0, span_missing=not f)

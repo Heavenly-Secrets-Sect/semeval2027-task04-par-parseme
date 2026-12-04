@@ -25,6 +25,16 @@ def read_chosen(root, family):
     return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
 
 
+# c2-r2 (owner-approved): one language-aware budget for EVERY arm, z3 control and SFT decoding included:
+# min(cap, max(floor, ceil(2.5 x source tokens)) + extra). c2-r1 and earlier used a fixed 96 (cut KA/EL outputs).
+GEN_BUDGET = {"max_new_tokens": 512, "mnt_ratio": 2.5, "mnt_floor": 64, "mnt_extra": 0}
+
+
+def gen_budget(fam=None):
+    fam = fam or {}
+    return {k: fam.get(k, v) for k, v in GEN_BUDGET.items()}
+
+
 def span_files(scfg, root, arms, draw):
     """arm -> span file for draw <draw> (tagger seed = draw)."""
     out = {}
@@ -42,7 +52,7 @@ def c1cfg(scfg, root, fam, spec, draw, arms, langs=None, n=None, mp=False):
             "langs": langs or LANGS13, "arms": arms, "models": [spec] if spec else [{"name": "none", "hf": "none"}],
             "shard_by": "lang", "judge_enabled": False, "judge_flags": False, "bt": {"enabled": False},
             "calib": {"enabled": False}, "lid": ["lingua", "langid"], "steering": {"enabled": False},
-            "gen_batch": (fam or {}).get("gen_batch", 8), "max_new_tokens": (fam or {}).get("max_new_tokens", 96),
+            "gen_batch": (fam or {}).get("gen_batch", 8), **gen_budget(fam),
             "span_files": span_files(scfg, root, arms, draw),
             "mp": {"enabled": bool(mp), "threshold_file": str(Path(root) / "mp_threshold.json")}}
     return config.merge(config.DEFAULTS, over)
@@ -94,15 +104,73 @@ def gate(scfg, root, family, cand):
     return 0
 
 
+MAX_SMOKE_TRUNC = 0.34  # a gate fails if more than a third of one cell's outputs hit the token budget
+
+
+def validator_problems(pred_path, items):
+    """Organizers' JSON schema + id alignment (data.validate_predictions); a missing jsonschema is a failure."""
+    errs = data.validate_predictions(data.read_json(pred_path), data.to_blind(items))
+    return [f"{Path(pred_path).parent.name}: validator: {e}" for e in errs]
+
+
+def scorer_gate(scfg, root):
+    """First job of every session (CPU, seconds): the REAL scorer (organizers' evaluate.py + BERTScore with the
+    namespaced mBERT id, num_layers 9) and the organizers' validator on 2 FR sentences: gold creative reference as
+    prediction (must pass the gate, BERTScore > 50) and the copied source (gate 0). Exit 0 ok, 9 failed."""
+    import tempfile
+    items = data.usable(data.read_json(data.split_paths("FR", "train")[0]))[:2]
+    tmp = Path(tempfile.mkdtemp(prefix="c2_scorer_"))
+    probs = []
+    refs = []
+    for it in items:
+        lab = {l.split(":", 1)[0]: l.split(":", 1)[1].strip() for l in it["label"]}
+        refs.append(lab.get("creative") or lab.get("minimal") or next(v for v in lab.values() if v))
+    gp = tmp / "gold.json"
+    data.write_json(gp, items)
+    res = {}
+    for name, preds in (("ref", refs), ("copy", [it["raw_text"] for it in items])):
+        pp = tmp / f"{name}.json"
+        data.write_predictions(pp, data.to_blind(items), preds)
+        probs += validator_problems(pp, items)
+        r = metrics.evaluate(gp, pp, False, per_sentence=True)
+        res[name] = r["bertscore"]
+        if not math.isfinite(r["bertscore"]):
+            probs.append(f"{name}: non-finite BERTScore")
+    if not res.get("ref", 0) > 50:
+        probs.append(f"gold reference scored {res.get('ref')} (expected > 50)")
+    if res.get("copy", 1) != 0:
+        probs.append(f"copied source scored {res.get('copy')} (expected 0: gate)")
+    import bert_score, huggingface_hub, transformers
+    info = {"bert_model": metrics.BERT_MODEL, "num_layers": metrics.BERT_LAYERS, "scores": res, "problems": probs,
+            "versions": {"bert_score": bert_score.__version__, "huggingface_hub": huggingface_hub.__version__,
+                         "transformers": transformers.__version__}}
+    f = Path(root) / "smoke" / "scorer.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(info, indent=1), encoding="utf-8")
+    print(f"[scorer] {'FAIL' if probs else 'PASS'} {info}", flush=True)
+    return 9 if probs else 0
+
+
 def smoke_problems(out, cfg, spec):
     out = Path(out)
+    probs = []
+    for md in sorted(p for p in out.iterdir() if p.is_dir() and (p / cfg["arms"][0]).exists()) if cfg["arms"] else []:
+        for arm in cfg["arms"]:
+            for lang in cfg["langs"]:
+                d = md / arm / lang
+                if not (d / "test.system.json").exists():
+                    continue
+                probs += validator_problems(d / "test.system.json", common.sample_items(cfg, lang)[0])
+                per = data.read_json(d / "meta.json").get("per_sentence", []) if (d / "meta.json").exists() else []
+                fl = [p.get("truncated") for p in per if p.get("truncated") is not None]
+                if fl and sum(fl) / len(fl) > MAX_SMOKE_TRUNC:
+                    probs.append(f"{arm}/{lang}: {sum(fl)}/{len(fl)} outputs hit the token budget (truncated)")
     f = out / "metrics.csv"
     if not f.exists():
-        return ["metrics.csv missing (model skipped or no cell generated)"]
+        return probs + ["metrics.csv missing (model skipped or no cell generated)"]
     with open(f, encoding="utf-8") as fh:
         rows = [r for r in csv.DictReader(fh) if r["lang"] != "MACRO"]
     by = {(r["arm"], r["lang"]): r for r in rows}
-    probs = []
     for arm in cfg["arms"]:
         for lang in cfg["langs"]:
             r = by.get((arm, lang))

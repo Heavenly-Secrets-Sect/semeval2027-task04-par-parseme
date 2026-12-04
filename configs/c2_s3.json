@@ -1,23 +1,26 @@
 {
  "id": "c2_s3",
  "cycle": "C2",
+ "round": "c2-r2",
  "session": 3,
- "_note": "s3: larger/other open generators, zero-shot z3 (own LLM span) + ban_tagger (XLM-R spans retrained here): Qwen2.5-14B-Instruct 4-bit; Llama-3.1-8B-Instruct (gated, HF_TOKEN) with fallback Mistral-7B-Instruct-v0.3. Same-session Qwen2.5-7B ban_tagger reference (identical spans) for rule (d); llama8b starts only after the 14B jobs ended and the 14B snapshot is deleted (disk).",
+ "_note": "s3: QLoRA-SFT Qwen2.5-7B-Instruct, training seed 123, 5 folds, out-of-fold decoding of draw 123: sft_zs, sft_ban_tagger (XLM-R tagger seed 123 retrained here)",
  "draws": [
-  42,
-  123,
-  2024
+  123
  ],
  "n_per_lang": 25,
  "n_folds": 5,
  "fold_seed": 0,
+ "gen_budget": {
+  "max_new_tokens": 512,
+  "mnt_ratio": 2.5,
+  "mnt_floor": 64,
+  "mnt_extra": 0
+ },
  "taggers": {
   "xlmr": {
    "hf": "FacebookAI/xlm-roberta-large",
    "seeds": [
-    42,
-    123,
-    2024
+    123
    ],
    "lr": 2e-05,
    "epochs": 10,
@@ -27,90 +30,56 @@
    "patience": 3,
    "inner_dev": 0.1,
    "collapse_f1": 0.2,
-   "est_s": 480,
+   "est_s": 330,
    "optional": false
   }
  },
- "families": {
-  "qwen14b": {
-   "candidates": [
-    {
-     "name": "qwen2.5-14b",
-     "hf": "Qwen/Qwen2.5-14B-Instruct",
-     "quant": "4bit",
-     "note": "ungated, apache-2.0"
-    }
-   ],
-   "arms": [
-    "z3_zs_ban",
-    "ban_tagger"
-   ],
-   "est_s": 2400,
-   "gate_est_s": 1500,
-   "gen_batch": 4,
-   "max_new_tokens": 96,
-   "gpus": 1,
-   "shards": 2,
-   "optional": true
-  },
-  "qwen7b_ref": {
-   "candidates": [
-    {
-     "name": "qwen2.5-7b",
-     "hf": "Qwen/Qwen2.5-7B-Instruct",
-     "quant": "4bit",
-     "note": "same-span reference for the generator comparison (rule d)"
-    }
-   ],
-   "arms": [
-    "ban_tagger"
-   ],
-   "est_s": 500,
-   "gate_est_s": 600,
-   "gen_batch": 8,
-   "max_new_tokens": 96,
-   "gpus": 1,
-   "shards": 2,
-   "optional": false
-  },
-  "llama8b": {
-   "candidates": [
-    {
-     "name": "llama-3.1-8b",
-     "hf": "meta-llama/Llama-3.1-8B-Instruct",
-     "quant": "4bit",
-     "note": "gated: needs the owner's licence acceptance + HF_TOKEN"
-    },
-    {
-     "name": "mistral-7b-v0.3",
-     "hf": "mistralai/Mistral-7B-Instruct-v0.3",
-     "quant": "4bit",
-     "note": "fallback"
-    }
-   ],
-   "arms": [
-    "z3_zs_ban",
-    "ban_tagger"
-   ],
-   "est_s": 900,
-   "gate_est_s": 900,
-   "gen_batch": 8,
-   "max_new_tokens": 96,
-   "gpus": 1,
-   "shards": 2,
-   "optional": true,
-   "after_families": [
-    "qwen14b",
-    "qwen7b_ref"
-   ]
-  }
- },
+ "families": {},
  "span_arms": {
   "ban_tagger": "xlmr",
   "oracle_lex_tagger": "xlmr+lex",
   "ban_tagger_mdeb": "mdeb",
   "sft_ban_tagger": "xlmr"
  },
- "sft": null,
+ "sft": {
+  "candidates": [
+   {
+    "name": "qwen2.5-7b-sft",
+    "hf": "Qwen/Qwen2.5-7B-Instruct",
+    "quant": "4bit"
+   },
+   {
+    "name": "qwen2.5-3b-sft",
+    "hf": "Qwen/Qwen2.5-3B-Instruct",
+    "quant": "none",
+    "note": "fallback if fp16 QLoRA of the 7B gives non-finite loss (PAPER_PLAN R3)"
+   }
+  ],
+  "seeds": [
+   123
+  ],
+  "lr": 0.0002,
+  "r": 16,
+  "alpha": 32,
+  "dropout": 0.05,
+  "epochs": 2,
+  "micro_batch": 4,
+  "grad_accum": 4,
+  "max_len": 256,
+  "arms": [
+   "sft_zs",
+   "sft_ban_tagger"
+  ],
+  "tagger": "xlmr",
+  "est_s": 3000,
+  "optional": false,
+  "max_new_tokens": 512,
+  "mnt_ratio": 2.5,
+  "mnt_floor": 64,
+  "mnt_extra": 0,
+  "smoke_steps": 2,
+  "loss_ratio_max": 0.7,
+  "loss_abs_max": 0.8
+ },
  "rescore_org": false
 }

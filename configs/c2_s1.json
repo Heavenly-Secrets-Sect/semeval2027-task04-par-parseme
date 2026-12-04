@@ -1,8 +1,9 @@
 {
  "id": "c2_s1",
  "cycle": "C2",
+ "round": "c2-r2",
  "session": 1,
- "_note": "s1: XLM-R-large idiom tagger (5 folds x 3 seeds) + Qwen2.5-7B z3 control, ban_tagger, oracle_lex_tagger, ban_gold (oracle) on draws 42/123/2024 + CPU rescoring of the organizers' shipped predictions",
+ "_note": "s1: XLM-R tagger 5 folds x 3 seeds + Qwen2.5-7B z3_zs_ban (control, RERUN with the c2-r2 token budget), ban_tagger; ORACLE rows ban_gold, oracle_lex_tagger; organizers' baseline rescored (CPU)",
  "draws": [
   42,
   123,
@@ -11,6 +12,12 @@
  "n_per_lang": 25,
  "n_folds": 5,
  "fold_seed": 0,
+ "gen_budget": {
+  "max_new_tokens": 512,
+  "mnt_ratio": 2.5,
+  "mnt_floor": 64,
+  "mnt_extra": 0
+ },
  "taggers": {
   "xlmr": {
    "hf": "FacebookAI/xlm-roberta-large",
@@ -27,7 +34,7 @@
    "patience": 3,
    "inner_dev": 0.1,
    "collapse_f1": 0.2,
-   "est_s": 480,
+   "est_s": 330,
    "optional": false
   }
  },
@@ -47,13 +54,16 @@
     "oracle_lex_tagger",
     "ban_gold"
    ],
-   "est_s": 1200,
+   "est_s": 1800,
    "gate_est_s": 900,
    "gen_batch": 8,
-   "max_new_tokens": 96,
+   "max_new_tokens": 512,
    "gpus": 1,
    "shards": 2,
-   "optional": false
+   "optional": false,
+   "mnt_ratio": 2.5,
+   "mnt_floor": 64,
+   "mnt_extra": 0
   }
  },
  "span_arms": {

@@ -34,6 +34,19 @@ def _gens(out):
 
 # ---------------------------------------------------------------- scoring
 
+END_PUNCT = tuple(".!?\u3002\uff01\uff1f\u2026\u061f\u037e\u0589")
+
+
+def stats_end_punct_missing(preds, srcs):
+    """Share of outputs whose source ends with sentence punctuation (or a closing quote after it) but the output
+    does not: a truncation proxy independent of the tokenizer (C2 ingest of c2-r1: KA 0.56-0.76 at 96 tokens)."""
+    def ends(t):
+        t = t.strip().rstrip("\"'\u201d\u00bb\u2019)]\u300d\u300f ")
+        return t.endswith(END_PUNCT)
+    pairs = [(p, s) for p, s in zip(preds, srcs) if ends(s)]
+    return sum(not ends(p) for p, _ in pairs) / len(pairs) if pairs else 0.0
+
+
 def gate_flags(gold_sub, preds, is_ja):
     ev = metrics.official()
     return [bool(ev.has_mwe_been_deleted({**copy.deepcopy(g), "prediction": p}, is_ja))
@@ -96,6 +109,13 @@ def score_phase(cfg, out):
                                         idiom.gold_span_tokens(it["text"]), lang))
             row["extraction_f1"] = _mean(f1)
             row["extraction_fail"] = sum(1 for it in items if not ext[it["source_sent_id"]]["parsed"]) / len(items)
+        # C2: truncation at the generation budget (flag from generate) and a model-free proxy (source ends with
+        # sentence punctuation, the output does not), per language
+        if per and "truncated" in per[0]:
+            fl = [p["truncated"] for p in per if p.get("truncated") is not None]
+            row["trunc_rate"] = sum(fl) / len(fl) if fl else float("nan")
+            row["max_new_tokens_mean"] = _mean([p.get("max_new_tokens") for p in per if p.get("max_new_tokens")])
+        row["end_punct_missing"] = stats_end_punct_missing(preds, srcs)
         if per and "fallback" in per[0]:
             row["fallback_rate"] = sum(p["fallback"] for p in per) / len(per)
             row["n_pass_mean"] = _mean([p["n_pass"] for p in per])

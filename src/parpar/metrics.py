@@ -14,6 +14,11 @@ import types
 
 from .data import DATA, read_json
 
+# c2-r1 lesson: the legacy alias `bert-base-multilingual-cased` 404s under huggingface_hub 2.x (Xet path). Same
+# weights under the namespaced id; num_layers 9 is bert_score's own layer choice for this model, made explicit.
+BERT_MODEL = "google-bert/bert-base-multilingual-cased"
+BERT_LAYERS = 9
+
 DF_ENTROPY_SHANNON_WEAVER, DF_INDEX_RICHNESS, DF_INDEX_SHANNON_EVENNESS = 0, 1, 2
 
 
@@ -67,8 +72,8 @@ def evaluate(gold_path, pred_path, is_ja=False, per_sentence=False):
     best = []
     if kept:  # same calls as ev.evaluate_performance, but returning numbers
         sel = lambda xs: [xs[i] for i in kept]
-        f_c = ev.score(sel(preds), sel(crea), model_type="bert-base-multilingual-cased")[2]
-        f_m = ev.score(sel(preds), sel(mini), model_type="bert-base-multilingual-cased")[2]
+        f_c = ev.score(sel(preds), sel(crea), model_type=BERT_MODEL, num_layers=BERT_LAYERS)[2]
+        f_m = ev.score(sel(preds), sel(mini), model_type=BERT_MODEL, num_layers=BERT_LAYERS)[2]
         best = [max(float(a), float(b)) for a, b in zip(f_c, f_m)]
     ent, var, bal = ev.compute_diversities(preds, orig)
     res = {"n": len(preds), "n_gate_zero": len(preds) - len(kept),

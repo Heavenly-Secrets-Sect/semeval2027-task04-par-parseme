@@ -250,6 +250,13 @@ class Driver:
 
     def on_end(self, job, rc, dur):
         self.hb("END", job, f"rc={rc} {dur:.0f}s status {self.state[job.id]['status']}")
+        if job.gate:  # one PASS/FAIL line per family of the session's self-smoke
+            st = self.state[job.id]
+            fb = bool(job.candidates) and st.get("cand", 0) > 0
+            log(f"[selfsmoke] {'PASS' if rc == 0 else 'FAIL'} {job.gate}"
+                + (f" ({job.candidates[st['cand']]['hf']})" if job.candidates else "")
+                + (" FALLBACK (first candidate failed)" if fb else "") + ("" if rc == 0 or not job.optional
+                                                                           else " (optional family)"))
         if rc != 0:
             self.tail(job.id)
             if job.gate and not job.optional:
@@ -394,8 +401,16 @@ class Driver:
         signal.signal(signal.SIGINT, lambda *a: setattr(self, "stop", "term"))
         log(f"[driver] {len(self.jobs)} jobs, {self.ngpu} GPU(s), HARD_STOP in {harness.fmt_h(self.remaining())}, "
             f"HF token {'present (parent only)' if self.token else 'absent'}")
-        for m in plan.COMMON_MODELS:
-            self.prefetch(m)
+        for m in plan.COMMON_MODELS:  # shared resources: a failed download stops the session at once (c2-r1)
+            if not self.prefetch(m):
+                log(f"!!!!!! ABORT: shared model {m} could not be downloaded ({self.fetch_fail.get(m)}); "
+                    f"no job started")
+                self.abort = f"shared model {m} not downloadable"
+                for j in self.jobs:
+                    self.state[j.id].update(status="skipped", reason=self.abort)
+                self.save()
+                self.zip_partial(force=True)
+                return 7
         while True:
             self.reap()
             if self.stop or time.time() >= self.hard:
