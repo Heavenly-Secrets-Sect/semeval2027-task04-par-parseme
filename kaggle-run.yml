@@ -1,20 +1,18 @@
 # Run manifest for the message-talisman Kaggle bot (see message-talisman/docs/kaggle-ci).
 notebook: par-parseme-ci        # dedicated CI slug; never reuse a hand-run notebook
-# C2 round 2 (release c2-r2). Every session starts with its OWN self-smoke (scorer + validator on CPU, then one gate per
-# model family: load -> train steps in train mode at the real length/micro-batch -> predict -> BERTScore + validator)
-# and exits 7 within minutes on any failure; then the real jobs. Session -> configs/c2_s<k>.json (planned h, priors):
-#  1 XLM-R tagger x3 + Qwen2.5-7B z3 (RERUN, new token budget), ban_tagger, ORACLE ban_gold / oracle_lex_tagger, org rescore (3.0)
-#  2/3/4  QLoRA-SFT Qwen2.5-7B seeds 42/123/2024: sft_zs, sft_ban_tagger (3.0 each)
-#  5/6/7  QLoRA-SFT Llama-3.1-8B-Instruct seeds 42/123/2024 (gated): sft_zs, sft_ban_tagger, exploratory row (3.3 each)
-#  8 Qwen2.5-14B z3 + ban_tagger + Qwen2.5-7B ref (5.3)   9 Llama-3.1-8B z3 + ban_tagger + ref (3.4)
-# 10 Aya-Expanse-8B z3 + ban_tagger + ref (3.6)           11 gpt-oss-20b + tagger ban, draws 42/123 + ref (4.7)
-# 12 noise rerun (tagger seed + 1000) + mDeBERTa tagger (3.7)   13 draws 7/99: z3, ban_tagger, ban_gold (2.2)
-# 14 gpt-oss-20b + tagger ban, draw 2024 + ref (2.8)
-sessions: 14
+# C2 round 5 (release c2-r5; cycles.md "C2 round 5"). Every session starts with its OWN self-smoke on the real path
+# (scorer + validator on CPU; per family: load -> real batch at the real token budget incl. KA for gpt-oss -> BERTScore
+# + validator; tagger: fp32 load check + finite forward + ~9 train steps) and exits 7 within minutes on any failure;
+# partial zip after every job. Session -> configs/c2_s<k>.json (planned wall h, priors; gpt-oss at 94 s/sentence):
+# 15 gpt-oss-20b MXFP4 (bf16, both T4s) ban_tagger, draw 42, shards 0+2 of 4 (FR JA PT UK EL FA SL) + same-shard
+#    Qwen2.5-7B ref (6.7)
+# 16 same, shards 1+3 of 4 (KA LV RO HE PL SV) + same-shard Qwen2.5-7B ref (6.7)
+# 17 mDeBERTa-v3-base tagger rerun (fp32 load fix) + XLM-R, Qwen2.5-7B ban_tagger / ban_tagger_mdeb, 3 draws (3.4)
+sessions: [15, 16, 17]
 accelerator: gpu       # 2 x Tesla T4
 internet: true         # clone the repo, pip, models
 budget_hours: 11.5     # Kaggle hard limit = 12 h (owner: sessions run to the 12 h cap); HARD_STOP = T0 + 10.25 h
-est_hours: 6           # per-session maximum planned 5.3 h (s8); priors x1.5 for the longer token budget
-secrets: ["HF_TOKEN"]  # gated Llama-3.1 / Aya: read once by the driver for downloads, never passed to a job
+est_hours: 7           # per-session maximum planned 6.7 h (s15/s16); <= 8.5 h planned wall per session
+secrets: ["HF_TOKEN"]  # read once by the driver for downloads, never passed to a job (no gated model in c2-r5)
 setup: ""
 run: "STAGE=c2 bash run_kaggle.sh {session}"
