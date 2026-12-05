@@ -1,0 +1,134 @@
+{
+ "id": "c2_s16",
+ "cycle": "C2",
+ "round": "c2-r5",
+ "session": 16,
+ "_note": "s16 (c2-r5, EXPLORATORY): gpt-oss-20b MXFP4 (bf16 activations, both T4s) + XLM-R tagger ban (ban_tagger), draw 42 only, shards [1, 3] of 4 = languages KA HE LV PL RO SV; the same-session Qwen2.5-7B ban_tagger reference decodes exactly the same shards (rule d); the other half of draw 42 is session 15. Ingest: --roots r5gpt=<s15>/c2/draws r5gpt=<s16>/c2/draws --pair \"r5gpt:gpt-oss-20b-mxfp4:ban_tagger,r5gpt:qwen2.5-7b:ban_tagger\"",
+ "draws": [
+  42
+ ],
+ "n_per_lang": 25,
+ "n_folds": 5,
+ "fold_seed": 0,
+ "gen_budget": {
+  "max_new_tokens": 512,
+  "mnt_ratio": 2.5,
+  "mnt_floor": 64,
+  "mnt_extra": 0
+ },
+ "taggers": {
+  "xlmr": {
+   "hf": "FacebookAI/xlm-roberta-large",
+   "seeds": [
+    42
+   ],
+   "lr": 2e-05,
+   "epochs": 10,
+   "batch": 16,
+   "max_len": 160,
+   "fp16": true,
+   "patience": 3,
+   "inner_dev": 0.1,
+   "collapse_f1": 0.2,
+   "est_s": 330,
+   "optional": false
+  }
+ },
+ "families": {
+  "qwen7b_ref": {
+   "candidates": [
+    {
+     "name": "qwen2.5-7b",
+     "hf": "Qwen/Qwen2.5-7B-Instruct",
+     "quant": "4bit",
+     "note": "same-span reference for the generator comparison (rule d)"
+    }
+   ],
+   "arms": [
+    "ban_tagger"
+   ],
+   "est_s": 750,
+   "gate_est_s": 600,
+   "gen_batch": 8,
+   "max_new_tokens": 512,
+   "gpus": 1,
+   "shards": 4,
+   "optional": false,
+   "mnt_ratio": 2.5,
+   "mnt_floor": 64,
+   "mnt_extra": 0,
+   "shard_subset": [
+    1,
+    3
+   ]
+  },
+  "gptoss20b": {
+   "candidates": [
+    {
+     "name": "gpt-oss-20b-mxfp4",
+     "hf": "openai/gpt-oss-20b",
+     "quant": "none",
+     "dtype": "auto",
+     "device_map": "auto",
+     "max_memory": {
+      "0": "13GiB",
+      "1": "13GiB"
+     },
+     "chat_kwargs": {
+      "reasoning_effort": "low"
+     },
+     "final_channel": true,
+     "note": "organizers' model family, our run: MXFP4 experts kept quantised (transformers 5.25.1 Mxfp4GptOssExperts, triton kernels), other weights/activations in the checkpoint dtype (bf16) over both T4s (device_map auto); the fp16 candidate was dropped (c2-r4: triton fp16 x MXFP4 matmul needs sm_89, PTXAS error on T4); row label 'gpt-oss-20b (MXFP4, ours)'",
+     "probe_tokens": 300,
+     "require_quantized": true,
+     "hub_kernels": true,
+     "kernel_repos": [
+      "kernels-community/gpt-oss-triton-kernels"
+     ]
+    }
+   ],
+   "arms": [
+    "ban_tagger"
+   ],
+   "est_s": 9400,
+   "gate_est_s": 1800,
+   "gen_batch": 4,
+   "max_new_tokens": 1024,
+   "gpus": 2,
+   "shards": 4,
+   "optional": false,
+   "gate_timeout_s": 2400,
+   "mnt_ratio": 2.5,
+   "mnt_floor": 64,
+   "mnt_extra": 512,
+   "gate_langs": [
+    "FR",
+    "HE",
+    "KA"
+   ],
+   "shard_subset": [
+    1,
+    3
+   ],
+   "gate_n": 4,
+   "est_floor_s_per_sentence": 94
+  }
+ },
+ "span_arms": {
+  "ban_tagger": "xlmr",
+  "oracle_lex_tagger": "xlmr+lex",
+  "ban_tagger_mdeb": "mdeb",
+  "sft_ban_tagger": "xlmr"
+ },
+ "sft": null,
+ "rescore_org": false,
+ "stop_session_if_failed": [],
+ "same_rows": [
+  "qwen7b_ref",
+  "gptoss20b"
+ ],
+ "must_run": [
+  "dec_gptoss20b_",
+  "dec_qwen7b_ref_"
+ ]
+}

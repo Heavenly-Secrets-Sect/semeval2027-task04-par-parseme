@@ -72,14 +72,16 @@ def mp_thresholds(scfg, root):
 # ------------------------------------------------------------------ decode family: smoke gate and decoding
 
 def gate(scfg, root, family, cand):
-    """Real model, every arm of the family, FR + HE, 3 sentences; span-file arms use gold spans here. Writes
+    """Real model, every arm of the family, the gate languages (FR + HE; gpt-oss adds KA), `gate_n` sentences each
+    (default 3; c2-r5 gpt-oss: 4 = one full real batch); span-file arms use gold spans here. Writes
     chosen/<family>.json on success. Exit 0 ok, 9 gate failed (the driver tries the next candidate)."""
     fam = scfg["families"][family]
     spec = fam["candidates"][cand]
     out = Path(root) / "smoke" / family / f"cand{cand}"
     langs = fam.get("gate_langs", ["FR", "HE"])  # gpt-oss adds KA: the longest outputs, the real token budget
+    gate_n = int(fam.get("gate_n", 3))
     t0 = time.time()
-    cfg = c1cfg(scfg, root, fam, spec, 42, fam["arms"], langs=langs, n=3)
+    cfg = c1cfg(scfg, root, fam, spec, 42, fam["arms"], langs=langs, n=gate_n)
     items = {l: data.usable(data.read_json(data.split_paths(l, "train")[0])) for l in langs}
     gfile = assemble.gold_spans_file(out / "gold_spans.json", items)
     cfg["span_files"] = {a: str(gfile) for a in cfg["span_files"]}
@@ -94,7 +96,8 @@ def gate(scfg, root, family, cand):
         print("[gate] FAILED " + family + " cand " + str(cand) + " (" + spec["hf"] + "): " + "; ".join(probs), flush=True)
         return 9
     res = {"family": family, "cand": cand, "spec": spec, "fallback": cand > 0, "gate_s": time.time() - t0,
-           "gen_s_per_sentence_arm": gen_s / max(1, 3 * len(langs) * len(fam["arms"])), "model_status": st}
+           "gen_s": gen_s, "gate_n": gate_n, "gate_langs": langs, "gen_batch": cfg["gen_batch"],
+           "gen_s_per_sentence_arm": gen_s / max(1, gate_n * len(langs) * len(fam["arms"])), "model_status": st}
     if cand > 0:
         print(f"[gate] !!!!!! FALLBACK for {family}: {fam['candidates'][0]['hf']} failed, using {spec['hf']}", flush=True)
     f = chosen_file(root, family)

@@ -357,6 +357,24 @@ for line in open(sys.argv[1]):
             bad.append(m.group(1))
 sys.exit(1 if bad else 0)
 PYEOF
+    # c2-r5: the image packages the stage depends on (torch/triton for gpt-oss MXFP4, sentencepiece/protobuf for
+    # mDeBERTa) must be what c2-r4 ran (requirements-kaggle-image.txt); a changed image stops the session at once
+    $PY - "$REPO_DIR/requirements-kaggle-image.txt" <<'PYEOF' || { [ "${ALLOW_IMAGE_DRIFT:-0}" = "1" ] && echo "WARN image drift allowed (ALLOW_IMAGE_DRIFT=1)" >&2; } || { echo "!!!!!! Kaggle image differs from c2-r4 (requirements-kaggle-image.txt)" >&2; exit 5; }
+import sys, re
+from importlib.metadata import version, PackageNotFoundError
+bad = []
+for line in open(sys.argv[1]):
+    m = re.match(r"\s*([A-Za-z0-9_.-]+)==([^\s#]+)", line)
+    if m:
+        try:
+            got = version(m.group(1))
+        except PackageNotFoundError:
+            got = "missing"
+        print(f"== image {m.group(1)}=={m.group(2)} installed {got}")
+        if got != m.group(2):
+            bad.append(m.group(1))
+sys.exit(1 if bad else 0)
+PYEOF
     cd "$REPO_DIR"
     export PYTHONPATH=src
     SMOKE=(); [ "$STAGE" = "c2_smoke" ] && SMOKE=(--smoke-only)

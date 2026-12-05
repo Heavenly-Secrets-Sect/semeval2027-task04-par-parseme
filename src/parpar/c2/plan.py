@@ -98,7 +98,7 @@ def build(scfg, smoke_only=False):
             need = sorted({src.partition("+")[0] for a, src in scfg.get("span_arms", {}).items() if a in fc["arms"]})
             after = [i for t in need for i in tag_ids.get(t, [])]
             n_sh = fc.get("shards", 2)
-            for sh in range(n_sh):
+            for sh in shard_ids(fc):
                 j = Job(f"dec_{f}_d{s}_sh{sh}", f"dec:{f}", ["decode", "--family", f, "--draw", str(s), "--shard",
                                                             f"{sh}/{n_sh}"],
                         gpus=fc.get("gpus", 1), requires=[f"gate_{f}"], after=after, optional=fc.get("optional", False))
@@ -107,6 +107,53 @@ def build(scfg, smoke_only=False):
         if dec_ids or sft_ids:
             jobs.append(Job(f"score_d{s}", "score", ["score", "--draw", str(s)], after=dec_ids + sft_ids + ["mp"]))
     return _serialize_families(scfg, jobs)
+
+
+def shard_ids(fc):
+    """Shard indices this session decodes for a family: all of range(shards), or the subset `shard_subset` (c2-r5:
+    one draw of gpt-oss-20b is split over two sessions; shard i of k holds the languages j with j % k == i, so the
+    same-session Qwen2.5-7B reference with the same shards/subset decodes exactly the same sentences)."""
+    n_sh = fc.get("shards", 2)
+    sub = fc.get("shard_subset")
+    return list(range(n_sh)) if sub is None else [int(x) for x in sub]
+
+
+def shard_langs(fc, langs=None):
+    """{shard index: [languages]} for the shards this session decodes (gen.generate_phase shards by language)."""
+    from ..c1.config import LANGS13
+    langs = list(langs or LANGS13)
+    n_sh = fc.get("shards", 2)
+    return {sh: [l for j, l in enumerate(langs) if j % n_sh == sh] for sh in shard_ids(fc)}
+
+
+def decode_estimate(fc, chosen, n_langs=13):
+    """Seconds for ONE decode job of a family, from its smoke gate (c2-r5 fix of the c2-r4 estimator, which assumed
+    2 gate languages and added x1.5 for KA/EL although the gpt-oss gate already decodes KA).
+    The gate decodes `gate_n` sentences of each gate language per arm at the real token budget, in batches of
+    `gen_batch`; one batch costs about the same time whatever its fill (greedy, memory-bound), so:
+    per_batch = (gate seconds - load) / (gate languages x arms x batches per gate language);
+    job = per_batch x ceil(n_per_lang / gen_batch) x (languages of the largest shard) x arms x lang_factor
+          + 1.2 x load + 120 s, with lang_factor 1.5 only when the gate saw neither KA nor EL (the long languages)."""
+    import math
+    arms = max(1, len(fc["arms"]))
+    # what the gate actually ran (written to chosen/<family>.json since c2-r5; older files: 3 sentences per language)
+    gl = chosen.get("gate_langs") or fc.get("gate_langs", ["FR", "HE"])
+    gate_n = chosen.get("gate_n") or (fc.get("gate_n", 3) if "gen_s" in chosen else 3)
+    bs = max(1, chosen.get("gen_batch") or fc.get("gen_batch", 8))
+    load = max((v.get("load_s", 0) for v in (chosen.get("model_status") or {}).values()), default=0)
+    gen_s = chosen.get("gen_s")
+    if gen_s is None:  # chosen files written before c2-r5 only hold the per-sentence-arm mean
+        gen_s = chosen["gen_s_per_sentence_arm"] * gate_n * len(gl) * arms
+    n_gate_batches = len(gl) * arms * math.ceil(gate_n / bs)
+    per_batch = max(1.0, (gen_s - load) / max(1, n_gate_batches))
+    n_sh = max(1, fc.get("shards", 2))
+    langs_per_job = math.ceil(n_langs / n_sh)
+    factor = 1.0 if {"KA", "EL"} & set(gl) else 1.5
+    batches = math.ceil(fc.get("n_per_lang", 25) / bs) * langs_per_job * arms
+    est = per_batch * batches * factor
+    # optional floor from an earlier round's measurement (gpt-oss-20b: ~94 s per sentence on 2 T4s, c2-r4 gate)
+    floor = fc.get("est_floor_s_per_sentence", 0) * fc.get("n_per_lang", 25) * langs_per_job * arms
+    return max(est, floor) + load * 1.2 + 120, per_batch
 
 
 def _serialize_families(scfg, jobs):
@@ -136,6 +183,21 @@ def validate(scfg):
     for f, fc in scfg.get("families", {}).items():
         if not fc.get("candidates"):
             probs.append(f"family {f}: no candidates")
+        sub = fc.get("shard_subset")
+        if sub is not None and (not sub or any(not 0 <= int(x) < fc.get("shards", 2) for x in sub)
+                                or len(set(sub)) != len(sub)):
+            probs.append(f"family {f}: shard_subset {sub} not a subset of range({fc.get('shards', 2)})")
+        for c in fc.get("candidates", []):
+            # c2-r4: triton's fp16 x MXFP4 matmul needs sm_89 (PTXAS error on the T4's sm_75); only dtype auto (bf16
+            # activations) passed the gate
+            if c.get("require_quantized") and c.get("dtype") == "float16":
+                probs.append(f"family {f}: MXFP4 candidate with dtype float16 fails on T4 (sm_75); use dtype auto")
+    pair_fams = scfg.get("same_rows", [])  # families that must decode exactly the same shards (rule d pairing)
+    if pair_fams:
+        fams = scfg.get("families", {})
+        want = {f: (fams[f].get("shards", 2), shard_ids(fams[f])) for f in pair_fams if f in fams}
+        if len(want) != len(pair_fams) or len(set(map(str, want.values()))) != 1:
+            probs.append(f"same_rows families {pair_fams} do not decode the same shards: {want}")
         for a in fc.get("arms", []):
             if a in arms_with_span:
                 t = scfg["span_arms"][a].partition("+")[0]

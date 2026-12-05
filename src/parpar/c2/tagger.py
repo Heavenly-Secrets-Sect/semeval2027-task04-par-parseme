@@ -2,7 +2,20 @@
 the gold [[ ]] spans of all 13 languages jointly. One job = one (seed, fold): train on the other 4 folds (10% of
 their idiom groups held out as an inner dev set for epoch choice and collapse detection), predict the held-out fold
 (out-of-fold), write <root>/tagger/<name>/seed<S>/fold<F>.json. No weights are saved.
-Seeding: python, numpy, torch and CUDA seeded before the head is built; full determinism flags are OFF (4x slower)."""
+Seeding: python, numpy, torch and CUDA seeded before the head is built; full determinism flags are OFF (4x slower).
+
+c2-r5 fix (mDeBERTa NaN in c2-r2 s12, also with "fp16": false): transformers 5.x from_pretrained defaults to
+dtype="auto", i.e. the checkpoint's dtype (config.dtype, else the first floating tensor of the state dict).
+microsoft/mdeberta-v3-base has no dtype in its config and a 1.33 GB pytorch_model.bin (278 M parameters: fp32 would
+be 1.11 GB for the backbone alone, so most tensors are stored in fp16); the model was therefore trained with fp16
+PARAMETERS, no autocast and no GradScaler, and AdamW in fp16 (eps 1e-8 rounds to 0) turns the weights NaN within a
+few steps (smoke nonfinite_steps 2 of 3, every fold NaN from epoch 1). XLM-R-large ships fp32 safetensors, so it was
+never affected. Every tagger is now loaded with dtype=torch.float32 explicitly (the "fp16" switch only controls
+autocast + GradScaler, as intended), and a load check fails the job before training if any parameter is not fp32,
+any weight other than the new classifier head is missing, or one forward pass gives non-finite logits / loss.
+Exit codes: 0 ok; 3 smoke failed (non-finite step, NaN probability, no predictions); 12 collapsed twice (the fold is
+written as fold<F>.failed.json, never assembled into spans); 13 non-finite training step or NaN probability in a
+real fold; 14 load check failed."""
 import json
 import math
 import os
@@ -108,14 +121,76 @@ def dev_f1(pred, items_by_key):
     return spans.aggregate(rows)
 
 
+class LoadCheckError(RuntimeError):
+    pass
+
+
+HEAD_PREFIXES = ("classifier.",)  # the only weights a token-classification load may initialise from scratch
+
+
+def load_problems(loading_info, param_dtypes):
+    """Problems of a tagger load (pure python, unit-tested): missing weights outside the new head, shape
+    mismatches, conversion errors, parameters that are not fp32."""
+    probs = []
+    li = loading_info or {}
+    miss = sorted(k for k in li.get("missing_keys", []) if not k.startswith(HEAD_PREFIXES))
+    if miss:
+        probs.append(f"weights missing from the checkpoint (randomly initialised): {miss[:8]}")
+    if li.get("mismatched_keys"):
+        probs.append(f"shape-mismatched weights: {sorted(map(str, li['mismatched_keys']))[:8]}")
+    if li.get("error_msgs"):
+        probs.append(f"load errors: {str(li['error_msgs'])[:300]}")
+    if li.get("conversion_errors"):
+        probs.append(f"conversion errors: {str(li['conversion_errors'])[:300]}")
+    bad = {d: n for d, n in param_dtypes.items() if d != "torch.float32"}
+    if bad:
+        probs.append(f"parameters not fp32 after loading: {bad}")
+    return probs
+
+
+def load_model(tcfg, device, probe_batch=None, fp16=False):
+    """fp32 load (explicit: transformers 5.x defaults to the checkpoint dtype) + load check + one finite forward pass
+    on `probe_batch` (ids, att, lab) in eval mode under the training autocast setting. Raises LoadCheckError."""
+    import torch
+    from transformers import AutoModelForTokenClassification
+    from ..hfload import kernel_kwargs
+    kw = dict(num_labels=2, dtype=torch.float32, output_loading_info=True)
+    model, li = AutoModelForTokenClassification.from_pretrained(tcfg["hf"], **kw, **kernel_kwargs(tcfg))
+    model = model.to(device)
+    dt = {}
+    for prm in model.parameters():
+        dt[str(prm.dtype)] = dt.get(str(prm.dtype), 0) + prm.numel()
+    li = {k: (sorted(map(str, v)) if isinstance(v, (set, list, tuple)) else v) for k, v in (li or {}).items()}
+    info = {"param_dtypes": dt, "unexpected_keys": li.get("unexpected_keys", [])[:20],
+            "missing_keys": li.get("missing_keys", [])}
+    probs = load_problems(li, dt)
+    if not probs and probe_batch is not None:
+        ids, att, lab = probe_batch
+        model.eval()
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=fp16 and device == "cuda"):
+            out = model(input_ids=ids.to(device), attention_mask=att.to(device), labels=lab.to(device))
+        fin_logits = bool(torch.isfinite(out.logits.float()).all())
+        fin_loss = bool(torch.isfinite(out.loss.float()))
+        info["probe_loss"] = float(out.loss.float())
+        if not (fin_logits and fin_loss):
+            probs.append(f"forward pass not finite (logits finite {fin_logits}, loss {info['probe_loss']})")
+        model.train()
+    print(f"[tagger] load check {tcfg['hf']}: dtypes {dt}, missing {info['missing_keys']}, "
+          f"unexpected {info['unexpected_keys'][:6]}, probe loss {info.get('probe_loss')}: "
+          f"{'FAIL ' + '; '.join(probs) if probs else 'ok'}", flush=True)
+    if probs:
+        raise LoadCheckError("; ".join(probs))
+    return model, info
+
+
 def train_once(tcfg, seed, tr, dv, tok, device, lr, smoke=False, log=print):
     """Train one model; returns (model with the best inner-dev state, info)."""
     import torch
-    from transformers import AutoModelForTokenClassification, get_linear_schedule_with_warmup
+    from transformers import get_linear_schedule_with_warmup
     seed_all(seed)  # before the head is built
-    from ..hfload import kernel_kwargs
-    model = AutoModelForTokenClassification.from_pretrained(tcfg["hf"], num_labels=2, **kernel_kwargs(tcfg)).to(device)
     fp16 = bool(tcfg.get("fp16", True)) and device == "cuda"
+    _, pids, patt, plab = next(batches(tr, tcfg.get("batch", 16), tok.pad_token_id))
+    model, load_info = load_model(tcfg, device, (pids, patt, plab), fp16)  # eval-mode probe: consumes no RNG
     bs, epochs = tcfg.get("batch", 16), (1 if smoke else tcfg.get("epochs", 10))
     steps_per_epoch = math.ceil(len(tr) / bs)
     total = steps_per_epoch * epochs
@@ -132,8 +207,11 @@ def train_once(tcfg, seed, tr, dv, tok, device, lr, smoke=False, log=print):
             t = time.time()
             with torch.autocast("cuda", dtype=torch.float16, enabled=fp16):
                 loss = model(input_ids=ids.to(device), attention_mask=att.to(device), labels=lab.to(device)).loss
-            if not torch.isfinite(loss):
+            if not torch.isfinite(loss):  # fail fast (c2-r5): the job fails with exit 13 / smoke 3 anyway
                 nonfinite += 1
+                opt.zero_grad(set_to_none=True)
+                log(f"[tagger] !!!!!! non-finite loss at epoch {ep} step {len(losses)}: stopping this training")
+                break
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -151,6 +229,8 @@ def train_once(tcfg, seed, tr, dv, tok, device, lr, smoke=False, log=print):
                      "dev_hit": ev.get("hit"), "s": time.time() - t_ep})
         log(f"[tagger] seed {seed} epoch {ep} loss {hist[-1]['loss']:.4f} inner-dev F1 {hist[-1]['dev_f1']:.3f} "
             f"({hist[-1]['s']:.0f}s)")
+        if nonfinite:
+            break
         if ev.get("micro_f1", 0.0) > best_f1:
             best_f1, best_ep, bad = ev.get("micro_f1", 0.0), ep, 0
             best = {k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()}
@@ -161,8 +241,27 @@ def train_once(tcfg, seed, tr, dv, tok, device, lr, smoke=False, log=print):
     if best is not None:
         model.load_state_dict(best)
     info = {"lr": lr, "best_epoch": best_ep, "inner_dev_f1": best_f1, "history": hist, "nonfinite_steps": nonfinite,
-            "s_per_step": sum(step_s) / len(step_s) if step_s else None, "n_train": len(tr), "n_dev": len(dv), "fp16": fp16}
+            "s_per_step": sum(step_s) / len(step_s) if step_s else None, "n_train": len(tr), "n_dev": len(dv), "fp16": fp16,
+            "n_steps": len(step_s), "load": load_info}
     return model, info
+
+
+def nan_probs(pred):
+    """Number of NaN unit probabilities in a predict() result."""
+    return sum(1 for p in pred.values() for x in p["probs"] if x != x)
+
+
+def fold_problems(info, pred, smoke):
+    """Exit code and reason for a finished tagger job (pure python, unit-tested): non-finite training or NaN
+    probabilities fail the job (smoke and real), a twice-collapsed real fold fails the arm."""
+    n_nan = nan_probs(pred)
+    if info.get("nonfinite_steps", 0) > 0 or n_nan or not pred:
+        why = (f"non-finite training steps {info.get('nonfinite_steps', 0)}, NaN probabilities {n_nan}, "
+               f"predictions {len(pred)}")
+        return (3 if smoke else 13), why
+    if not smoke and info.get("collapsed"):
+        return 12, f"collapsed twice (inner-dev F1 {info.get('inner_dev_f1', 0):.3f} < collapse threshold)"
+    return 0, ""
 
 
 def run(scfg, tname, seed, fold, root, smoke=False):
@@ -185,8 +284,8 @@ def run(scfg, tname, seed, fold, root, smoke=False):
     for lang, its in items.items():
         for it in its:
             (test if fmap[lang][it["source_sent_id"]] == fold else train).append((lang, it))
-    if smoke:
-        train, test = train[:40], test[:10]
+    if smoke:  # 160 sentences (~144 after the inner dev split) = 9 optimizer steps at batch 16 (c2-r2: 3)
+        train, test = train[:160], test[:10]
     tr_raw, dv_raw = inner_split(train, tcfg.get("inner_dev", 0.1), seed, fold)
 
     def enc(pairs):
@@ -201,32 +300,41 @@ def run(scfg, tname, seed, fold, root, smoke=False):
     lr = float(tcfg.get("lr", 2e-5))
     # files stay keyed by the draw seed (pairing rule); s5 trains with seed + offset for the explicit noise rerun
     seed_draw, seed = seed, seed + int(tcfg.get("train_seed_offset", 0))
-    model, info = train_once(tcfg, seed, tr, dv, tok, device, lr, smoke)
+    try:
+        model, info = train_once(tcfg, seed, tr, dv, tok, device, lr, smoke)
+    except LoadCheckError as e:
+        print(f"[tagger] !!!!!! LOAD CHECK FAILED {tname} ({tcfg['hf']}): {e}", flush=True)
+        return 14
     retried = False
-    if not smoke and info["inner_dev_f1"] < tcfg.get("collapse_f1", 0.2):  # collapsed (e.g. all-O): retry once, lr / 2
+    if (not smoke and info["nonfinite_steps"] == 0
+            and info["inner_dev_f1"] < tcfg.get("collapse_f1", 0.2)):  # collapsed (e.g. all-O): retry once, lr / 2
         print(f"[tagger] COLLAPSE seed {seed} fold {fold}: inner-dev F1 {info['inner_dev_f1']:.3f}; retrying with lr {lr / 2}",
               flush=True)
         del model
         torch.cuda.empty_cache()
-        model, info2 = train_once(tcfg, seed, tr, dv, tok, device, lr / 2, smoke)
+        try:
+            model, info2 = train_once(tcfg, seed, tr, dv, tok, device, lr / 2, smoke)
+        except LoadCheckError as e:
+            print(f"[tagger] !!!!!! LOAD CHECK FAILED {tname} ({tcfg['hf']}) on retry: {e}", flush=True)
+            return 14
         info2["first_attempt"] = info
         info, retried = info2, True
     pred = predict(model, te, 32, tok.pad_token_id, device, info["fp16"])
     info.update(retried=retried, elapsed_s=time.time() - t0, hf=tcfg["hf"], seed=seed_draw, train_seed=seed, fold=fold,
                 n_test=len(te),
                 collapsed=info["inner_dev_f1"] < tcfg.get("collapse_f1", 0.2))
-    f = root / "tagger" / tname / f"seed{seed_draw}" / ("smoke.json" if smoke else f"fold{fold}.json")
+    rc, why = fold_problems(info, pred, smoke)
+    info.update(failed=bool(rc), fail_reason=why)
+    # a failed real fold is kept for diagnosis under another name, so assemble.tagger never builds spans from it
+    name = "smoke.json" if smoke else (f"fold{fold}.json" if rc == 0 else f"fold{fold}.failed.json")
+    f = root / "tagger" / tname / f"seed{seed_draw}" / name
     tmp = f.with_suffix(".json.tmp")
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_text(json.dumps({"meta": info, "pred": pred}, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, f)
     print(f"[tagger] {tname} seed {seed} fold {fold}: inner-dev F1 {info['inner_dev_f1']:.3f} best epoch {info['best_epoch']}"
           f" ({info['elapsed_s']:.0f}s, {info['s_per_step'] or 0:.3f}s/step){' RETRIED' if retried else ''}", flush=True)
-    if smoke:
-        if info["nonfinite_steps"] > 5 or not pred:
-            print("[tagger] SMOKE FAILED: non-finite loss or no predictions", flush=True)
-            return 3
-        return 0
-    if info["collapsed"]:  # predictions are still written (argmax unit per sentence); flagged loudly, summary lists it
-        print(f"[tagger] !!!!!! COLLAPSED TWICE {tname} seed {seed} fold {fold}: spans of this fold are near-random", flush=True)
-    return 0
+    if rc:
+        print(f"[tagger] !!!!!! {'SMOKE ' if smoke else ''}FAILED {tname} seed {seed} fold {fold} (exit {rc}): {why}",
+              flush=True)
+    return rc

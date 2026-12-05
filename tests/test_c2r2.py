@@ -207,7 +207,7 @@ class Sessions(unittest.TestCase):
             self.assertEqual(plan.validate(s), [], k)
             self.assertLessEqual(plan.est_hours(s), 6.0, k)
         y = (ROOT / "kaggle-run.yml").read_text()
-        self.assertRegex(y, r"\nsessions: 14\b")
+        self.assertRegex(y, r"\nsessions: (14\b|\[[0-9, ]+\])")  # c2-r5 releases a session list
         self.assertIn('secrets: ["HF_TOKEN"]', y)
 
 

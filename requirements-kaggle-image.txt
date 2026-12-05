@@ -1,0 +1,9 @@
+# Kaggle image packages the C2 stage does NOT install (too heavy / tied to CUDA) but depends on. run_kaggle.sh CHECKS
+# them after the pinned install and stops the session (exit 5) on any difference, unless ALLOW_IMAGE_DRIFT=1.
+# Source: pip_freeze.txt of c2-r4 s11/s14 (2026-12-05, gpt-oss-20b MXFP4 gate passed with these; triton 3.6.0 +
+# kernels 0.19.1 on sm_75) and c2-r2 s12 (mDeBERTa tokenizer: sentencepiece + protobuf).
+torch==2.11.0+cu130
+triton==3.6.0
+numpy==2.1.3
+sentencepiece==0.2.2
+protobuf==7.36.2

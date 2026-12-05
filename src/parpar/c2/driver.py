@@ -327,16 +327,12 @@ class Driver:
                 log(f"[prior] sft job estimate from the smoke gate: {est:.0f}s ({ch['s_per_micro']:.2f}s/micro)")
             elif job.id.startswith("gate_") and job.gate in self.scfg.get("families", {}):
                 ch = json.loads((self.root / "chosen" / f"{job.gate}.json").read_text(encoding="utf-8"))
-                fc = self.scfg["families"][job.gate]
-                load = max((v.get("load_s", 0) for v in ch.get("model_status", {}).values()), default=0)
-                n_arm = max(1, 3 * 2 * len(fc["arms"]))
-                per = max(0.5, (ch["gen_s_per_sentence_arm"] * n_arm - load) / n_arm)
-                n = fc.get("n_per_lang", 25) * 13 * len(fc["arms"]) / max(1, fc.get("shards", 2))
-                # gate sentences are FR/HE (short): x1.5 for KA/EL and the longer budget, + one model load
-                est = per * n * 1.5 + load * 1.2 + 120
+                fc = dict(self.scfg["families"][job.gate])
+                fc.setdefault("n_per_lang", self.scfg.get("n_per_lang", 25))
+                est, per_batch = plan.decode_estimate(fc, ch)  # c2-r5: real gate languages/batches, no x1.5 with KA
                 self.priors.defaults[f"dec:{job.gate}"] = est
-                log(f"[prior] decode {job.gate} estimate from the smoke gate: {est:.0f}s ({per:.2f}s/sentence-arm, "
-                    f"load {load:.0f}s)")
+                log(f"[prior] decode {job.gate} estimate from the smoke gate: {est:.0f}s per job ({per_batch:.0f}s per "
+                    f"batch of {fc.get('gen_batch', 8)}, shards {plan.shard_langs(fc)})")
             elif job.id.startswith("gate_tagger_"):
                 t = job.id[len("gate_tagger_"):]
                 f = self.root / "tagger" / t / "seed42" / "smoke.json"
@@ -511,6 +507,15 @@ class Driver:
         if self.graceful or opt_failed:
             log(f"!!!!!! PARTIAL (exit 8): {self.abort or ''} optional jobs failed: {', '.join(opt_failed[:20]) or '-'}; "
                 f"skipped: {', '.join(k for k, v in sts.items() if v == 'skipped')[:600]}")
+            return 8
+        # c2-r5: jobs the session exists for (config `must_run`, id prefixes, e.g. the gpt-oss decode shards) that did
+        # not end ok (skipped by the deadline rule included, as in c2-r4) make the session PARTIAL, never 'done'
+        must = [k for k, v in sts.items() if v != "ok"
+                and any(k.startswith(p) for p in self.scfg.get("must_run", []))]
+        if must:
+            log(f"!!!!!! PARTIAL (exit 8): required work not done: "
+                + ", ".join(f"{k} ({sts[k]}{': ' + str(self.state[k].get('reason')) if self.state[k].get('reason') else ''})"
+                            for k in must[:12]))
             return 8
         dl = [k for k, v in sts.items() if "deadline" in v]
         if dl:

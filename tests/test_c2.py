@@ -398,7 +398,7 @@ class ScriptAndManifest(unittest.TestCase):
     def test_manifest(self):
         y = (ROOT / "kaggle-run.yml").read_text()
         self.assertIn('run: "STAGE=c2 bash run_kaggle.sh {session}"', y)
-        self.assertIn("sessions: 14", y); self.assertIn("budget_hours: 11.5", y)
+        self.assertRegex(y, r"\nsessions: (14|\[[0-9, ]+\])"); self.assertIn("budget_hours: 11.5", y)  # c2-r5: a list
         self.assertIn('secrets: ["HF_TOKEN"]', y)
         for k in SESSIONS:
             self.assertTrue((CONF / f"c2_s{k}.json").exists())
@@ -434,7 +434,7 @@ class ReviewFixes(unittest.TestCase):
         s8 = plan.load(CONF / "c2_s11.json")
         g = s8["families"]["gptoss20b"]
         self.assertTrue(all(c["require_quantized"] for c in g["candidates"]))
-        self.assertEqual(g["candidates"][0]["dtype"], "float16")
+        self.assertEqual([c["dtype"] for c in g["candidates"]], ["auto"])  # c2-r5: fp16 dropped (PTXAS sm_89 on T4)
         gate = next(j for j in plan.build(s8) if j.id == "gate_gptoss20b")
         self.assertEqual(gate.max_s, 2400)
 
@@ -567,7 +567,7 @@ class DriverLoop(unittest.TestCase):
         d, rc, _ = self._run("c2_s11.json", hang=("gate_gptoss20b",))
         self.assertEqual(rc, 8)  # PARTIAL: the session's reason to exist (gpt-oss) is gone, never 'done'
         self.assertEqual(d.state["gate_gptoss20b"]["status"], "failed")
-        self.assertEqual(d.state["gate_gptoss20b"]["cand"], 1)  # both candidates tried
+        self.assertEqual(d.state["gate_gptoss20b"]["cand"], 0)  # c2-r5: one candidate left (bf16 activations)
         self.assertTrue(all(v["status"] in ("ok", "failed", "skipped") for v in d.state.values()))
 
     def setUp(self):
