@@ -1,6 +1,7 @@
 # STATUS: semeval2027-task04-par-parseme
 Last updated: 2026-12-05 (c2-r5 built: gpt-oss-20b draw 42 split over s15/s16, mDeBERTa load fixed, s17). Update this file at the end of every working session. Research details: RESEARCH.md.
 
+- **REGISTERED 2026-12-10** as team Annie&Leon (Par-PARSEME registration form, all languages). Codabench link not published yet; join https://groups.google.com/g/par-parseme-semeval-2025 for it.
 ## Task
 - SemEval-2027 Task 4: Par-PARSEME: https://unidive.lisn.upsaclay.fr/doku.php?id=other-events:par-parseme
 - Platform: Codabench PARSEME space (link not yet published); expression-of-interest form and mailing list
