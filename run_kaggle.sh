@@ -23,7 +23,7 @@ finish() {
   local rc=$?
   trap - EXIT
   case "$STAGE" in
-    c2|c2_smoke)  # final zip replaces the partial one: <stage>_s<k>.zip on success, <stage>_s<k>_FAILED.zip otherwise
+    c2|c2_smoke|ff_fit|ff_test|ff_smoke)  # final zip replaces the partial one: <stage>_s<k>.zip on success, <stage>_s<k>_FAILED.zip otherwise
       if [ "$rc" -eq 0 ]; then final_zip "${STAGE}_s${SESSION}.zip"; else final_zip "${STAGE}_s${SESSION}_FAILED.zip"; fi
       [ -n "$(ls "$OUT"/"${STAGE}_s${SESSION}"*.zip 2>/dev/null | grep -v _partial)" ] && rm -f "$OUT/${STAGE}_s${SESSION}_partial.zip"
       ls -l "$OUT" || true ;;
@@ -58,6 +58,75 @@ get_data() {  # task data is not in this repo: clone it into $PARPAR_DATA unless
     git clone --depth 1 https://gitlab.com/parseme/sharedtask-data.git "$WORK/sharedtask-data"
     rm -rf "$PARPAR_DATA"; cp -r "$WORK/sharedtask-data/par-parseme" "$PARPAR_DATA"
   fi
+}
+
+# c2 environment (also used by the FF stages, pinned to the last good round c2-r4/c2-r5): HF cache on /kaggle/temp,
+# task data, exact pins (never -U), pip freeze in the zip, torch unchanged, pins and image packages checked (exit 5)
+c2_env() {
+    # Hugging Face cache on the large scratch disk, outside $WORK (never zipped); the driver deletes big snapshots
+    # as soon as no pending job needs them
+    if [ -d /kaggle/temp ]; then export HF_HOME="${HF_HOME:-/kaggle/temp/hf}"; fi
+    if [ -n "${HF_HOME:-}" ]; then export HF_HUB_CACHE="$HF_HOME/hub"; mkdir -p "$HF_HUB_CACHE"; fi
+    echo "== HF cache: ${HF_HUB_CACHE:-default}; free disk: $(df -h "${HF_HOME:-$HOME}" 2>/dev/null | tail -1)"
+    get_data
+    if [ "${SKIP_PIP:-0}" != "1" ]; then
+      # hardening: exact pins, never -U (c2-r1 died on an -U upgrade of huggingface_hub); a failed install stops the
+      # session at once; the full `pip freeze` goes into the result zip
+      PIPLOG="$WORK/pip_install.log"
+      TORCH_BEFORE=$($PY -c "import torch; print(torch.__version__)" 2>/dev/null || echo none)
+      echo "== torch before pip: $TORCH_BEFORE"
+      $PY -m pip install -q -r "$REPO_DIR/requirements-kaggle-c2.txt" >"$PIPLOG" 2>&1 || {
+        tail -30 "$PIPLOG" >&2; echo "!!!!!! pip install of requirements-kaggle-c2.txt failed" >&2; exit 5; }
+      grep -iE "error|incompatible" "$PIPLOG" || true
+      $PY -m spacy download ja_core_news_sm >>"$PIPLOG" 2>&1 || { echo "!!!!!! ja_core_news_sm download failed" >&2; exit 5; }
+      $PY -c "import google.protobuf, sentencepiece" 2>/dev/null || echo "WARN protobuf/sentencepiece missing in the image: the mDeBERTa gate will show it" >&2
+      if grep -q gpt-oss "$REPO_DIR/$CFG"; then  # gpt-oss MXFP4 kernels need triton >= 3.4 (log; pinned install only if older)
+        TRV=$($PY -c "import triton; print(triton.__version__)" 2>/dev/null || echo "0")
+        echo "== triton $TRV"
+        if ! $PY -c "import sys; v=tuple(int(x) for x in '$TRV'.split('.')[:2]); sys.exit(0 if v >= (3, 4) else 1)"; then
+          $PY -m pip install -q "triton==3.5.0" >>"$PIPLOG" 2>&1 || echo "WARN triton==3.5.0 not installed: the gpt-oss gate will fail" >&2
+          $PY -c "import torch; (torch.ones(2, device='cuda') * 2).sum().item()" >/dev/null 2>&1 || {
+            echo "!!!!!! torch broken after the triton install: restoring triton $TRV" >&2; $PY -m pip install -q "triton==$TRV" || true; }
+        fi
+      fi
+    fi
+    $PY -m pip freeze > "$WORK/pip_freeze.txt" 2>/dev/null || true
+    if [ -n "${TORCH_BEFORE:-}" ]; then  # the image's torch must survive the pinned install untouched
+      TORCH_AFTER=$($PY -c "import torch; print(torch.__version__)" 2>/dev/null || echo none)
+      [ "$TORCH_AFTER" = "$TORCH_BEFORE" ] || { echo "!!!!!! pip changed torch $TORCH_BEFORE -> $TORCH_AFTER" >&2; exit 5; }
+    fi
+    # every pin must be what is installed (a resolver side effect would otherwise go unnoticed)
+    $PY - "$REPO_DIR/requirements-kaggle-c2.txt" <<'PYEOF' || { echo "!!!!!! installed versions differ from the pins" >&2; exit 5; }
+import sys, re
+from importlib.metadata import version
+bad = []
+for line in open(sys.argv[1]):
+    m = re.match(r"\s*([A-Za-z0-9_.-]+)==([^\s#]+)", line)
+    if m:
+        got = version(m.group(1))
+        print(f"== pin {m.group(1)}=={m.group(2)} installed {got}")
+        if got != m.group(2):
+            bad.append(m.group(1))
+sys.exit(1 if bad else 0)
+PYEOF
+    # c2-r5: the image packages the stage depends on (torch/triton for gpt-oss MXFP4, sentencepiece/protobuf for
+    # mDeBERTa) must be what c2-r4 ran (requirements-kaggle-image.txt); a changed image stops the session at once
+    $PY - "$REPO_DIR/requirements-kaggle-image.txt" <<'PYEOF' || { [ "${ALLOW_IMAGE_DRIFT:-0}" = "1" ] && echo "WARN image drift allowed (ALLOW_IMAGE_DRIFT=1)" >&2; } || { echo "!!!!!! Kaggle image differs from c2-r4 (requirements-kaggle-image.txt)" >&2; exit 5; }
+import sys, re
+from importlib.metadata import version, PackageNotFoundError
+bad = []
+for line in open(sys.argv[1]):
+    m = re.match(r"\s*([A-Za-z0-9_.-]+)==([^\s#]+)", line)
+    if m:
+        try:
+            got = version(m.group(1))
+        except PackageNotFoundError:
+            got = "missing"
+        print(f"== image {m.group(1)}=={m.group(2)} installed {got}")
+        if got != m.group(2):
+            bad.append(m.group(1))
+sys.exit(1 if bad else 0)
+PYEOF
 }
 
 case "$STAGE" in
@@ -311,70 +380,7 @@ case "$STAGE" in
     # HF_TOKEN (if injected by the bot) is read once by the driver for gated downloads and never passed to a job.
     CFG="configs/c2_s${SESSION}.json"
     [ -f "$REPO_DIR/$CFG" ] || { echo "c2: no config $CFG" >&2; exit 3; }
-    # Hugging Face cache on the large scratch disk, outside $WORK (never zipped); the driver deletes big snapshots
-    # as soon as no pending job needs them
-    if [ -d /kaggle/temp ]; then export HF_HOME="${HF_HOME:-/kaggle/temp/hf}"; fi
-    if [ -n "${HF_HOME:-}" ]; then export HF_HUB_CACHE="$HF_HOME/hub"; mkdir -p "$HF_HUB_CACHE"; fi
-    echo "== HF cache: ${HF_HUB_CACHE:-default}; free disk: $(df -h "${HF_HOME:-$HOME}" 2>/dev/null | tail -1)"
-    get_data
-    if [ "${SKIP_PIP:-0}" != "1" ]; then
-      # hardening: exact pins, never -U (c2-r1 died on an -U upgrade of huggingface_hub); a failed install stops the
-      # session at once; the full `pip freeze` goes into the result zip
-      PIPLOG="$WORK/pip_install.log"
-      TORCH_BEFORE=$($PY -c "import torch; print(torch.__version__)" 2>/dev/null || echo none)
-      echo "== torch before pip: $TORCH_BEFORE"
-      $PY -m pip install -q -r "$REPO_DIR/requirements-kaggle-c2.txt" >"$PIPLOG" 2>&1 || {
-        tail -30 "$PIPLOG" >&2; echo "!!!!!! pip install of requirements-kaggle-c2.txt failed" >&2; exit 5; }
-      grep -iE "error|incompatible" "$PIPLOG" || true
-      $PY -m spacy download ja_core_news_sm >>"$PIPLOG" 2>&1 || { echo "!!!!!! ja_core_news_sm download failed" >&2; exit 5; }
-      $PY -c "import google.protobuf, sentencepiece" 2>/dev/null || echo "WARN protobuf/sentencepiece missing in the image: the mDeBERTa gate will show it" >&2
-      if grep -q gpt-oss "$REPO_DIR/$CFG"; then  # gpt-oss MXFP4 kernels need triton >= 3.4 (log; pinned install only if older)
-        TRV=$($PY -c "import triton; print(triton.__version__)" 2>/dev/null || echo "0")
-        echo "== triton $TRV"
-        if ! $PY -c "import sys; v=tuple(int(x) for x in '$TRV'.split('.')[:2]); sys.exit(0 if v >= (3, 4) else 1)"; then
-          $PY -m pip install -q "triton==3.5.0" >>"$PIPLOG" 2>&1 || echo "WARN triton==3.5.0 not installed: the gpt-oss gate will fail" >&2
-          $PY -c "import torch; (torch.ones(2, device='cuda') * 2).sum().item()" >/dev/null 2>&1 || {
-            echo "!!!!!! torch broken after the triton install: restoring triton $TRV" >&2; $PY -m pip install -q "triton==$TRV" || true; }
-        fi
-      fi
-    fi
-    $PY -m pip freeze > "$WORK/pip_freeze.txt" 2>/dev/null || true
-    if [ -n "${TORCH_BEFORE:-}" ]; then  # the image's torch must survive the pinned install untouched
-      TORCH_AFTER=$($PY -c "import torch; print(torch.__version__)" 2>/dev/null || echo none)
-      [ "$TORCH_AFTER" = "$TORCH_BEFORE" ] || { echo "!!!!!! pip changed torch $TORCH_BEFORE -> $TORCH_AFTER" >&2; exit 5; }
-    fi
-    # every pin must be what is installed (a resolver side effect would otherwise go unnoticed)
-    $PY - "$REPO_DIR/requirements-kaggle-c2.txt" <<'PYEOF' || { echo "!!!!!! installed versions differ from the pins" >&2; exit 5; }
-import sys, re
-from importlib.metadata import version
-bad = []
-for line in open(sys.argv[1]):
-    m = re.match(r"\s*([A-Za-z0-9_.-]+)==([^\s#]+)", line)
-    if m:
-        got = version(m.group(1))
-        print(f"== pin {m.group(1)}=={m.group(2)} installed {got}")
-        if got != m.group(2):
-            bad.append(m.group(1))
-sys.exit(1 if bad else 0)
-PYEOF
-    # c2-r5: the image packages the stage depends on (torch/triton for gpt-oss MXFP4, sentencepiece/protobuf for
-    # mDeBERTa) must be what c2-r4 ran (requirements-kaggle-image.txt); a changed image stops the session at once
-    $PY - "$REPO_DIR/requirements-kaggle-image.txt" <<'PYEOF' || { [ "${ALLOW_IMAGE_DRIFT:-0}" = "1" ] && echo "WARN image drift allowed (ALLOW_IMAGE_DRIFT=1)" >&2; } || { echo "!!!!!! Kaggle image differs from c2-r4 (requirements-kaggle-image.txt)" >&2; exit 5; }
-import sys, re
-from importlib.metadata import version, PackageNotFoundError
-bad = []
-for line in open(sys.argv[1]):
-    m = re.match(r"\s*([A-Za-z0-9_.-]+)==([^\s#]+)", line)
-    if m:
-        try:
-            got = version(m.group(1))
-        except PackageNotFoundError:
-            got = "missing"
-        print(f"== image {m.group(1)}=={m.group(2)} installed {got}")
-        if got != m.group(2):
-            bad.append(m.group(1))
-sys.exit(1 if bad else 0)
-PYEOF
+    c2_env
     cd "$REPO_DIR"
     export PYTHONPATH=src
     SMOKE=(); [ "$STAGE" = "c2_smoke" ] && SMOKE=(--smoke-only)
@@ -391,6 +397,34 @@ PYEOF
     unset HF_TOKEN HUGGING_FACE_HUB_TOKEN || true
     [ "$rc" -eq 124 ] && echo "!!!!!! c2 driver hit the outer timeout (HARD_STOP + 30 min)" >&2
     echo "== c2 driver exit $rc"
+    exit "$rc"
+    ;;
+  ff_fit|ff_test|ff_smoke)
+    # FF final fit (cycles.md "FF", PROTOCOL FF): ff_fit = fit the XLM-R tagger on all labelled data, upload it to the
+    # private HF repo + verify, rehearse the test-time path; ff_test = the blind test run (docs/FF_TEST_DAY.md);
+    # ff_smoke = the gates of ff_fit only. Same harness as c2 (src/parpar/ff/driver_ff.py = c2 driver: HARD_STOP,
+    # partial zip after every job, TERM forwarding, exit codes). HF_TOKEN stays in the driver; only the jobs that
+    # touch the private repo / dataset get it. Weights go to $FF_ART_DIR (outside $WORK, never zipped).
+    case "$STAGE" in ff_test) CFG="configs/ff_test.json" ;; *) CFG="configs/ff_fit.json" ;; esac
+    echo "== FF stage $STAGE session $SESSION config $CFG"
+    c2_env
+    export FF_ART_DIR="${FF_ART_DIR:-/kaggle/temp/ff_art}"; mkdir -p "$FF_ART_DIR"
+    export FF_SESSION="$SESSION"   # ff_test: configs/ff_test.json session_langs (2 = all; 3 + 4 = the two halves)
+    cd "$REPO_DIR"
+    export PYTHONPATH=src
+    SMOKE=(); [ "$STAGE" = "ff_smoke" ] && SMOKE=(--smoke-only)
+    TL=$(( HARD_STOP - $(date +%s) + 1800 ))
+    [ "$TL" -gt 900 ] || { echo "ff: no time left after setup (${TL}s)" >&2; exit 4; }
+    echo "== ff driver: timeout ${TL}s (HARD_STOP + 30 min), config $CFG"
+    rc=0
+    timeout --signal=TERM --kill-after=300 "$TL" $PY -m parpar ff run --config "$CFG" --root "$WORK/ff" --work "$WORK" \
+      --partial "$OUT/${STAGE}_s${SESSION}_partial.zip" ${SMOKE[@]+"${SMOKE[@]}"} &
+    DRV=$!
+    wait "$DRV" || rc=$?
+    DRV=""
+    unset HF_TOKEN HUGGING_FACE_HUB_TOKEN || true
+    [ "$rc" -eq 124 ] && echo "!!!!!! ff driver hit the outer timeout (HARD_STOP + 30 min)" >&2
+    echo "== ff driver exit $rc"
     exit "$rc"
     ;;
   *)

@@ -1,0 +1,15 @@
+# TEST-DAY manifest (copy over kaggle-run.yml, commit, release ff-r2; see docs/FF_TEST_DAY.md). Do NOT release before
+# the blind test is reachable: the session exits 7 within minutes if no <LANG>/test.blind.json is found.
+notebook: par-parseme-ci
+# FF round 2 (release ff-r2): stage ff_test (configs/ff_test.json), session 2: self-smoke (scorer + validator, writer +
+# zip validator, Qwen2.5-7B ban decode gate) -> blind test input (HF dataset kietnt0603/semeval2027-task04-par-parseme-test
+# if the owner filled it, else the GitLab clone) -> tagger download + sha256 check (fallback: refit, same recipe) ->
+# spans -> Qwen2.5-7B ban decode on 2 T4s -> submission.zip + validator. About 1,500 sentences: planned 2-2.5 h wall.
+sessions: [2]
+accelerator: gpu       # 2 x Tesla T4 (no CPU path for the 7B decode)
+internet: true
+budget_hours: 11.5
+est_hours: 2.5
+secrets: ["HF_TOKEN"]  # read scope is enough here (private repo + private dataset download)
+setup: ""
+run: "STAGE=ff_test bash run_kaggle.sh {session}"

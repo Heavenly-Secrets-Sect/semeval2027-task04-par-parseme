@@ -24,6 +24,7 @@ class Job:
     candidates: list = field(default_factory=list)  # gate only: model specs tried in order
     hook: str = ""                 # parent-side pure-python step after the job (assemble)
     max_s: float = 0               # >0: the driver kills the job after this many seconds (counts as a failure)
+    token: bool = False            # FF only: the job gets HF_TOKEN in its env (private repo upload/download)
 
 
 def load(path):

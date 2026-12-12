@@ -54,14 +54,27 @@ def wanted_files(files):
 
 
 class Driver:
+    job_cmd = ("c2", "job")  # `python -m parpar <job_cmd> <argv>`; the FF driver uses ("ff", "job")
+
+    common_models = plan.COMMON_MODELS  # shared resources prefetched before any job (fatal if not downloadable)
+
+    def job_env(self, job, env):
+        """Hook for subclasses (FF: HF_TOKEN for the jobs that upload to / download from the private repo)."""
+
+    def build_jobs(self, scfg, smoke_only):
+        return plan.build(scfg, smoke_only)
+
+    def default_priors(self, scfg):
+        return plan.priors(scfg)
+
     def __init__(self, scfg, cfg_path, root, work, partial, smoke_only=False):
         self.scfg, self.cfg_path, self.root, self.work = scfg, str(cfg_path), Path(root), Path(work)
         self.partial = Path(partial) if partial else None
-        self.jobs = plan.build(scfg, smoke_only)
+        self.jobs = self.build_jobs(scfg, smoke_only)
         self.by_id = {j.id: j for j in self.jobs}
         self.state = {j.id: {"status": "pending", "cand": 0} for j in self.jobs}
         self.t0, self.budget, self.hard = harness.session_bounds()
-        self.priors = harness.Priors(plan.priors(scfg))
+        self.priors = harness.Priors(self.default_priors(scfg))
         self.token = os.environ.pop("HF_TOKEN", None) or os.environ.pop("HUGGING_FACE_HUB_TOKEN", None)
         self.ngpu = max(1, n_gpus())
         self.free = list(range(self.ngpu))
@@ -187,7 +200,7 @@ class Driver:
         argv = list(job.argv)
         if job.candidates:
             argv += ["--cand", str(st["cand"])]
-        cmd = [sys.executable, "-m", "parpar", "c2", "job", *argv, "--config", self.cfg_path, "--root", str(self.root)]
+        cmd = [sys.executable, "-m", "parpar", *self.job_cmd, *argv, "--config", self.cfg_path, "--root", str(self.root)]
         env = {k: v for k, v in os.environ.items() if k not in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")}
         env.update(PYTHONPATH=str(REPO / "src"), PYTHONUNBUFFERED="1", TOKENIZERS_PARALLELISM="false",
                    CUDA_VISIBLE_DEVICES=",".join(str(g) for g in gpus) if gpus else "")
@@ -195,6 +208,7 @@ class Driver:
             env["HF_HUB_OFFLINE"] = "1"
         if not any(sp.get("hub_kernels") for sp in self.job_specs(job)):
             env["USE_HUB_KERNELS"] = "0"  # hub kernels only where a spec requires them (gpt-oss MXFP4); c2-r3 fix
+        self.job_env(job, env)
         lf = open(self.root / "logs" / f"{job.id}.log", "a", encoding="utf-8")
         p = subprocess.Popen(cmd, cwd=str(REPO), env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
         self.running[job.id] = (p, time.time(), gpus, lf)
@@ -373,7 +387,7 @@ class Driver:
                 live.update(self.job_models(j))
                 live.update(c["hf"] for c in j.candidates)
         for repo in list(self.fetched):
-            if repo not in live and repo not in plan.COMMON_MODELS:
+            if repo not in live and repo not in self.common_models:
                 self.drop_cache(repo)
 
     def tail(self, jid, n=40):
@@ -446,7 +460,7 @@ class Driver:
         signal.signal(signal.SIGINT, lambda *a: setattr(self, "stop", "term"))
         log(f"[driver] {len(self.jobs)} jobs, {self.ngpu} GPU(s), HARD_STOP in {harness.fmt_h(self.remaining())}, "
             f"HF token {'present (parent only)' if self.token else 'absent'}")
-        for m in plan.COMMON_MODELS:  # shared resources: a failed download stops the session at once (c2-r1)
+        for m in self.common_models:  # shared resources: a failed download stops the session at once (c2-r1)
             if not self.prefetch(m):
                 log(f"!!!!!! ABORT: shared model {m} could not be downloaded ({self.fetch_fail.get(m)}); "
                     f"no job started")

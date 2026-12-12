@@ -215,6 +215,58 @@ def cmd_c2(a):
     return 2
 
 
+def cmd_ff(a):
+    """FF final fit: `run` = session driver (Kaggle), `job` = one job, `plan`, `package` = local packaging/validation."""
+    from .ff import plan_ff
+    if a.action == "package":
+        from .ff import local_package
+        lay = None
+        if a.layout:
+            j = json.loads(Path(a.layout).read_text(encoding="utf-8"))
+            lay = j.get("submission", j)
+        exp = a.expected.split(",") if a.expected else None
+        return local_package.run(a.sources or [], a.set or "test", a.blind_dir, lay, a.out, exp)
+    scfg = json.loads(Path(a.config).read_text(encoding="utf-8"))
+    if a.action == "plan":
+        probs = plan_ff.validate(scfg)
+        for j in plan_ff.build(scfg, a.smoke_only):
+            print(f"{j.id:14s} {j.kind:12s} gpus={j.gpus} token={j.token} requires={','.join(j.requires) or '-'} "
+                  f"after={','.join(j.after) or '-'}")
+        print(f"planned wall hours (priors, 2 GPUs, + 0.3 h setup): {plan_ff.est_hours(scfg):.2f}")
+        print("\n".join(probs) if probs else "config OK")
+        return 1 if probs else 0
+    if a.action == "run":
+        from .ff import driver_ff
+        probs = plan_ff.validate(scfg)
+        if probs:
+            print("config problems:\n" + "\n".join(probs), flush=True)
+            return 3
+        return driver_ff.FFDriver(scfg, a.config, a.root, a.work, a.partial, a.smoke_only).run()
+    from .c2 import jobs as c2jobs
+    from .ff import jobs_ff as J
+    s = a.set or ("rehearsal" if scfg["mode"] == "fit" else "test")
+    table = {
+        "scorer-gate": lambda: c2jobs.scorer_gate(scfg, a.root),
+        "gate-writer": lambda: J.gate_writer(scfg, a.root),
+        "gate-hub": lambda: J.gate_hub(scfg, a.root),
+        "gate-tagger": lambda: J.gate_tagger(scfg, a.root),
+        "gate-qwen": lambda: J.gate_qwen(scfg, a.root, a.cand),
+        "input": lambda: J.make_input(scfg, a.root, s),
+        "tag-fit": lambda: J.tag_fit(scfg, a.root),
+        "upload": lambda: J.upload(scfg, a.root),
+        "fetch": lambda: J.fetch(scfg, a.root, s),
+        "tag-refit": lambda: J.tag_refit(scfg, a.root, s),
+        "spans": lambda: J.spans_job(scfg, a.root, s),
+        "decode": lambda: J.decode(scfg, a.root, s, tuple(int(x) for x in a.shard.split("/"))),
+        "package": lambda: J.package(scfg, a.root, s),
+        "rehearsal-score": lambda: J.rehearsal_score(scfg, a.root),
+    }
+    if a.job not in table:
+        print(f"unknown job {a.job}; known: {', '.join(table)}")
+        return 2
+    return table[a.job]()
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="parpar")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -277,5 +329,21 @@ def main(argv=None):
     c2.add_argument("--pair", action="append", help="summary: extra comparison 'a,b' (systems label:model:arm)")
     c2.add_argument("--out", default="outputs/c2_summary"); c2.add_argument("--reps", type=int, default=2000)
     c2.set_defaults(f=cmd_c2)
+    ff = sub.add_parser("ff", help="FF final fit: tagger on all labelled data -> private HF repo; test-time decode; package")
+    ff.add_argument("action", choices=["run", "job", "plan", "package"])
+    ff.add_argument("job", nargs="?", help="job name (action job)")
+    ff.add_argument("--config", default="configs/ff_fit.json")
+    ff.add_argument("--root", default="outputs/ff")
+    ff.add_argument("--work", default="outputs", help="run: folder zipped into the partial zip")
+    ff.add_argument("--partial", help="run: path of the partial zip")
+    ff.add_argument("--smoke-only", action="store_true", dest="smoke_only")
+    ff.add_argument("--set", choices=["rehearsal", "test"]); ff.add_argument("--shard", default="0/1")
+    ff.add_argument("--cand", type=int, default=0)
+    ff.add_argument("--from", dest="sources", action="append", help="package: session result zip or folder (repeat)")
+    ff.add_argument("--blind-dir", dest="blind_dir", help="package: folder with <LANG>/test.blind.json")
+    ff.add_argument("--layout", help="package: JSON with a `submission` block (default: built-in PARSEME layout)")
+    ff.add_argument("--out", help="package: output zip path")
+    ff.add_argument("--expected", help="package: comma-separated expected language codes (default: the 15)")
+    ff.set_defaults(f=cmd_ff)
     a = p.parse_args(argv)
     return a.f(a)

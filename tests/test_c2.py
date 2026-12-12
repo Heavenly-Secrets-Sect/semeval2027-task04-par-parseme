@@ -392,11 +392,13 @@ class ScriptAndManifest(unittest.TestCase):
         self.assertIn("(b - 1.25) * 3600", sh)
         self.assertIn("timeout --signal=TERM --kill-after=300", sh)
         self.assertIn("_partial.zip", sh); self.assertIn("_FAILED.zip", sh)
-        self.assertIn("c2|c2_smoke)", sh); self.assertIn("trap finish EXIT", sh)
+        self.assertIn("c2|c2_smoke|ff_fit|ff_test|ff_smoke)", sh); self.assertIn("trap finish EXIT", sh)
         self.assertIn("c1c_night)", sh)  # older stages kept
 
     def test_manifest(self):
         y = (ROOT / "kaggle-run.yml").read_text()
+        if 'STAGE=c2 ' not in y:  # the manifest moved on to the FF round (tests/test_ff.py checks it)
+            self.skipTest("kaggle-run.yml is not a c2 round")
         self.assertIn('run: "STAGE=c2 bash run_kaggle.sh {session}"', y)
         self.assertRegex(y, r"\nsessions: (14|\[[0-9, ]+\])"); self.assertIn("budget_hours: 11.5", y)  # c2-r5: a list
         self.assertIn('secrets: ["HF_TOKEN"]', y)

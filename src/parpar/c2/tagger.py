@@ -155,6 +155,8 @@ def load_model(tcfg, device, probe_batch=None, fp16=False):
     from transformers import AutoModelForTokenClassification
     from ..hfload import kernel_kwargs
     kw = dict(num_labels=2, dtype=torch.float32, output_loading_info=True)
+    if tcfg.get("revision"):  # FF: pinned Hub commit of the encoder
+        kw["revision"] = tcfg["revision"]
     model, li = AutoModelForTokenClassification.from_pretrained(tcfg["hf"], **kw, **kernel_kwargs(tcfg))
     model = model.to(device)
     dt = {}

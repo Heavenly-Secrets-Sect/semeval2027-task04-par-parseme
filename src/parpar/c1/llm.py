@@ -12,7 +12,8 @@ class Chat:
         self.torch, self.spec, self.hf = torch, spec, spec["hf"]
         self.cuda = torch.cuda.is_available()
         self.device = "cuda" if self.cuda else ("mps" if torch.backends.mps.is_available() else "cpu")
-        self.tok = AutoTokenizer.from_pretrained(self.hf)
+        rev = {"revision": spec["revision"]} if spec.get("revision") else {}  # FF: pinned Hub commit of the generator
+        self.tok = AutoTokenizer.from_pretrained(self.hf, **rev)
         self.tok.padding_side = "left"
         if self.tok.pad_token is None:
             self.tok.pad_token = self.tok.eos_token
@@ -36,7 +37,7 @@ class Chat:
                 print(f"[llm] {self.hf}: 4-bit needs CUDA, loading full precision", flush=True)
         t = time.time()
         from ..hfload import kernel_kwargs
-        self.model = AutoModelForCausalLM.from_pretrained(self.hf, **kw, **kernel_kwargs(spec))
+        self.model = AutoModelForCausalLM.from_pretrained(self.hf, **kw, **rev, **kernel_kwargs(spec))
         if not self.cuda:
             self.model.to(self.device)
         if spec.get("require_quantized"):

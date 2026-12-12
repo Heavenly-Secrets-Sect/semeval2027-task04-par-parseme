@@ -193,7 +193,7 @@ class Environment(unittest.TestCase):
         self.assertTrue(all(re.fullmatch(r"[\w.-]+==[\w.]+", l) for l in pins), pins)
         self.assertIn("huggingface_hub==2.5.0", pins)
         sh = (ROOT / "run_kaggle.sh").read_text()
-        c2 = sh[sh.index("  c2|c2_smoke)\n    # C2"):]
+        c2 = sh[sh.index("c2_env() {"):sh.index("case \"$STAGE\" in\n  smoke)")] + sh[sh.index("  c2|c2_smoke)\n    # C2"):]
         self.assertNotIn("install -q -U", c2.split("timeout --signal")[0])
         self.assertIn("pip freeze", c2)
         self.assertIn("requirements-kaggle-c2.txt", c2)

@@ -1,0 +1,129 @@
+{
+ "id": "ff_fit",
+ "round": "ff-r1",
+ "session": 1,
+ "mode": "fit",
+ "_note": "FF session 1 (ff_fit, before the test): fit the XLM-R-large tagger on all labelled data (13 train languages + organizers' labelled trial EN/FR, seed 42), upload fp16 to the private HF repo and verify, then rehearse the complete test-time path (fresh download -> spans -> Qwen2.5-7B ban decode on 2 T4s -> writer -> validator) on 50 train sentences per language + the trial EN blind file; the in-sample score is a sanity check only",
+ "cycle": "FF",
+ "tagger_seed": 42,
+ "hf_repo": "kietnt0603/semeval2027-task04-par-parseme-finalfit",
+ "hf_prefix": "tagger_xlmr_s42",
+ "taggers": {
+  "xlmr": {
+   "hf": "FacebookAI/xlm-roberta-large",
+   "revision": "c23d21b0620b635a76227c604d44e43a9f0ee389",
+   "lr": 2e-05,
+   "epochs": 10,
+   "batch": 16,
+   "max_len": 160,
+   "fp16": true,
+   "patience": 3,
+   "inner_dev": 0.1,
+   "collapse_f1": 0.2,
+   "_note": "exactly the c2 XLM-R recipe (configs/c2_s1.json, ban_tagger 79.09); revision = Hub main on 2026-12-12 (unchanged since 2024-02-19)"
+  }
+ },
+ "families": {
+  "qwen7b": {
+   "candidates": [
+    {
+     "name": "qwen2.5-7b",
+     "hf": "Qwen/Qwen2.5-7B-Instruct",
+     "quant": "4bit",
+     "revision": "a09a35458c702b33eeacc393d103063234e8bc28",
+     "note": "ungated, apache-2.0; revision = Hub main on 2026-12-12 (unchanged since 2025-01-12, = the c2 runs)"
+    }
+   ],
+   "arms": [
+    "ban_tagger"
+   ],
+   "gen_batch": 8,
+   "max_new_tokens": 512,
+   "mnt_ratio": 2.5,
+   "mnt_floor": 64,
+   "mnt_extra": 0,
+   "gpus": 1,
+   "shards": 2,
+   "gate_langs": [
+    "FR",
+    "HE",
+    "KA"
+   ],
+   "gate_n": 8,
+   "gate_est_s": 900,
+   "optional": false,
+   "_note": "c2 decode settings of the promoted system (greedy, nf4, budget min(512, max(64, ceil(2.5 x source tokens)))); gate = one full batch of 8 per gate language incl. KA (longest outputs)"
+  }
+ },
+ "span_arms": {
+  "ban_tagger": "xlmr"
+ },
+ "train_langs": [
+  "FR",
+  "KA",
+  "EL",
+  "HE",
+  "JA",
+  "LV",
+  "FA",
+  "PL",
+  "PT",
+  "RO",
+  "SL",
+  "SV",
+  "UK"
+ ],
+ "trial_langs": [
+  "EN",
+  "FR"
+ ],
+ "min_span_agreement": 0.95,
+ "submission": {
+  "path_template": "{folder}/test.system.json",
+  "zip_name": "submission.zip",
+  "extra_files": {},
+  "require_all": false,
+  "org_validator": null,
+  "_note": "layout UNVERIFIED (PARSEME 2.0: submission.zip/<LANG>/test.system.json). Edit here on release day; see docs/FF_TEST_DAY.md"
+ },
+ "expected_langs": [
+  "FR",
+  "KA",
+  "EL",
+  "HE",
+  "JA",
+  "LV",
+  "FA",
+  "PL",
+  "PT",
+  "RO",
+  "SL",
+  "SV",
+  "UK",
+  "EN",
+  "IT"
+ ],
+ "rehearsal": {
+  "n_per_lang": 50,
+  "seed": 42,
+  "langs": [
+   "FR",
+   "KA",
+   "EL",
+   "HE",
+   "JA",
+   "LV",
+   "FA",
+   "PL",
+   "PT",
+   "RO",
+   "SL",
+   "SV",
+   "UK"
+  ],
+  "trial_langs": [
+   "EN"
+  ]
+ },
+ "max_prob_diff": 0.05
+}
