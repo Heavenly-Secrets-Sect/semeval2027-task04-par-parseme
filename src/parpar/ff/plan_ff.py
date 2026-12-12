@@ -31,8 +31,11 @@ def build(scfg, smoke_only=False):
     if mode == FIT:
         jobs.append(Job("gate_hub", "gate:hub", ["gate-hub"], gpus=0, gate="hub", token=True))
         jobs.append(Job("gate_tagger", "gate:tagger", ["gate-tagger"], models=[xlmr], gate="tagger", requires=sg))
+    # test mode: the 7B download + gate waits for the blind input, so a session without a blind file exits 7
+    # without touching a GPU (no race between the input gate and the scorer gate)
+    gq_req = sg + (["input"] if mode == TEST and not smoke_only else [])
     jobs.append(Job("gate_qwen7b", "gate:qwen7b", ["gate-qwen"], gpus=fam.get("gpus", 1), gate="qwen7b",
-                    candidates=fam["candidates"], requires=sg))
+                    candidates=fam["candidates"], requires=gq_req))
     if smoke_only:
         return jobs
     # the input job is a gate in test mode: no blind file -> abort at once (exit 7)

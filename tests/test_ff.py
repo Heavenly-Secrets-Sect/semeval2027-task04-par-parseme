@@ -238,6 +238,7 @@ class TestPlan(unittest.TestCase):
         by = {j.id: j for j in plan_ff.build(c)}
         self.assertEqual(by["input"].gate, "input")  # no blind file -> abort
         self.assertEqual(by["fetch"].requires, [])
+        self.assertIn("input", by["gate_qwen7b"].requires)  # no blind file -> exit 7 before the 7B is downloaded
         self.assertEqual(by["tag_refit"].after, ["fetch"])
         self.assertNotIn("gate_hub", by)
         self.assertNotIn("score", by)
